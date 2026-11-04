@@ -446,11 +446,8 @@ void frame_init(VkCommandPool pool, uint32_t family, VkBuffer ring, uint8_t* rin
     if (std::getenv("NX_SUBMIT_CHUNK_DRAWS")) {
         g_chunk_draws = uint64_t(env_int("NX_SUBMIT_CHUNK_DRAWS"));
     } else if (is_adreno_8xx()) {
-        g_chunk_draws = 0;
-        log("nvn/vk: Adreno 8xx detected: chunked submits disabled to avoid GPU hangs");
-    } else if (is_mali() || is_xclipse()) {
-        g_chunk_draws = 0;  // Mali / Xclipse TBDR GPUs stall on chunked submissions (prevents tile flushes & CPU replay stalls)
-        log("nvn/vk: Mali/Xclipse GPU detected: chunk submits disabled to prevent TBDR stalls");
+        g_chunk_draws = 0;  // Adreno 8xx driver bug: chunked submissions hang the GPU during battle passes
+        log("nvn/vk: Adreno 8xx GPU detected: chunk submits disabled to prevent GPU hang");
     } else {
         g_chunk_draws = 150;
     }
