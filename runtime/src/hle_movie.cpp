@@ -37,6 +37,7 @@
 
 #include <nx/runtime.h>
 
+#include "media_image.h"
 #include "platform.h"
 
 namespace nx {
@@ -254,19 +255,37 @@ void read_codec_format(Decoder& d) {
     int32_t l = 0, t = 0, r = 0, b = 0;
     if (AMediaFormat_getRect(f, "crop", &l, &t, &r, &b)) d.crop_left = l, d.crop_top = t;
 
-    // COLOR_FormatYUV420Flexible (0x7F420888) is requested in make_codec().
-    // MediaTek (c2.mtk.*, OMX.MTK.*) and Google software decoders (c2.android.*, OMX.google.*)
-    // output Planar I420 in ByteBuffer mode while leaving color-format as 0x7F420888.
-    // Qualcomm (c2.qti.*, OMX.qcom.*) and Exynos output Semi-Planar NV12.
-    if (d.color == kColorI420) {
-        d.is_planar = true;
-    } else if (d.color == kColorFlexible || d.color == 0) {
-        d.is_planar = (d.codec_name.find(".mtk.") != std::string::npos ||
-                       d.codec_name.find(".MTK.") != std::string::npos ||
-                       d.codec_name.find(".android.") != std::string::npos ||
-                       d.codec_name.find(".google.") != std::string::npos);
-    } else {
-        d.is_planar = false;
+    d.has_planes = false;
+    void* img_data = nullptr;
+    size_t img_size = 0;
+    media::Planes planes;
+    if (AMediaFormat_getBuffer(f, "image-data", &img_data, &img_size) &&
+        media::parse_image_data(img_data, img_size, planes)) {
+        for (int p = 0; p < 3; p++) {
+            d.plane_off[p] = planes.off[p];
+            d.plane_col[p] = planes.col[p];
+            d.plane_row[p] = planes.row[p];
+        }
+        d.has_planes = true;
+        d.is_planar = (d.plane_col[1] == 1);
+        if (d.plane_row[0] > 0) d.codec_stride = int32_t(d.plane_row[0]);
+        log("movie: image-data planes: Y %u/%u/%u, U %u/%u/%u, V %u/%u/%u (offset/column/row)", d.plane_off[0],
+            d.plane_col[0], d.plane_row[0], d.plane_off[1], d.plane_col[1], d.plane_row[1], d.plane_off[2],
+            d.plane_col[2], d.plane_row[2]);
+    }
+
+    if (!d.has_planes) {
+        if (d.color == kColorI420) {
+            d.is_planar = true;
+        } else if (d.color == kColorFlexible || d.color == 0) {
+            // Google software decoders (c2.android.*, OMX.google.*) and legacy OMX.MTK.* output I420;
+            // modern MediaTek Codec2 (c2.mtk.*) outputs semi-planar NV12 when image-data is absent.
+            d.is_planar = (d.codec_name.find(".MTK.") != std::string::npos ||
+                           d.codec_name.find(".android.") != std::string::npos ||
+                           d.codec_name.find(".google.") != std::string::npos);
+        } else {
+            d.is_planar = false;
+        }
     }
 
     log("movie: codec output: color format %#x (planar %d), stride %d, slice height %d, crop at %d,%d (%s)", d.color,
