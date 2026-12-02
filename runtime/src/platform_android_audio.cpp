@@ -40,6 +40,7 @@
 #include <nx/game.h>
 #include <nx/runtime.h>
 
+#include "diagnostics.h"
 #include "kernel.h"
 #include "platform.h"
 #include "platform_android.h"
@@ -98,16 +99,24 @@ void cb_stats(int32_t frames, size_t missing_bytes) {
 }
 
 aaudio_data_callback_result_t audio_cb(AAudioStream*, void*, void* out, int32_t frames) {
+#if NX_DIAGNOSTICS_ON
+    const uint64_t diag_start = monotonic_ns();
+#endif
     auto* dst = static_cast<uint32_t*>(out);
     size_t missing = 0;
+    uint64_t occupancy_now = 0, pending_now = 0;
     std::vector<void*> finished;
     {
         std::lock_guard lk(g_audio);
         const uint64_t occupancy = g_written - g_read;
+        occupancy_now = occupancy;
         g_occ_min.store(std::min(g_occ_min.load(std::memory_order_relaxed), occupancy), std::memory_order_relaxed);
         g_occ_max.store(std::max(g_occ_max.load(std::memory_order_relaxed), occupancy), std::memory_order_relaxed);
         const uint64_t n = std::min<uint64_t>(uint64_t(frames), occupancy);
-        for (uint64_t k = 0; k < n; k++) dst[k] = g_ring[(g_read + k) % kRingFrames];
+        const uint64_t rpos = g_read % kRingFrames;
+        const uint64_t first = std::min(n, kRingFrames - rpos);
+        std::memcpy(dst, &g_ring[rpos], first * 4);
+        if (n > first) std::memcpy(dst + first, &g_ring[0], (n - first) * 4);
         g_read += n;
         g_device += uint64_t(frames);
         missing = size_t(frames) - size_t(n);
@@ -117,9 +126,13 @@ aaudio_data_callback_result_t audio_cb(AAudioStream*, void*, void* out, int32_t 
             finished.push_back(g_pending.front().ctx);
             g_pending.pop_front();
         }
+        pending_now = g_pending.size();
     }
     cb_stats(frames, missing * 4);
     for (void* c : finished) g_done(c);
+#if NX_DIAGNOSTICS_ON
+    diag::audio_callback(diag_start, monotonic_ns(), frames, uint64_t(missing), occupancy_now, pending_now);
+#endif
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 void audio_error_cb(AAudioStream*, void*, aaudio_result_t error) {
@@ -206,6 +219,10 @@ bool audio_submit(const void* data, size_t bytes, void* ctx) {
     audio_reopen_if_disconnected();
     if (!g_stream) return false;
     uint64_t start, read, device;
+#if NX_DIAGNOSTICS_ON
+    uint64_t diag_pending = 0;
+    bool diag_truncated = false;
+#endif
     {
         std::lock_guard lk(g_audio);
         start = g_written, read = g_read, device = g_device;
@@ -213,13 +230,23 @@ bool audio_submit(const void* data, size_t bytes, void* ctx) {
         const uint64_t n = std::min<uint64_t>(want, kRingFrames - (g_written - g_read));  // never more than a full ring
         if (n < want) g_truncations.fetch_add(1, std::memory_order_relaxed);
         const auto* src = static_cast<const uint8_t*>(data);
-        for (uint64_t k = 0; k < n; k++) std::memcpy(&g_ring[(g_written + k) % kRingFrames], src + 4 * k, 4);
+        const uint64_t wpos = g_written % kRingFrames;
+        const uint64_t first = std::min(n, kRingFrames - wpos);
+        std::memcpy(&g_ring[wpos], src, first * 4);
+        if (n > first) std::memcpy(&g_ring[0], src + first * 4, (n - first) * 4);
         g_written += n;
         g_pending.push_back({g_written, ctx});
         g_pending_max.store(std::max(g_pending_max.load(std::memory_order_relaxed), uint64_t(g_pending.size())),
                             std::memory_order_relaxed);
+#if NX_DIAGNOSTICS_ON
+        diag_pending = g_pending.size();
+        diag_truncated = n < want;
+#endif
     }
     measure_latency(start, read, device);
+#if NX_DIAGNOSTICS_ON
+    diag::audio_submit(diag_pending, diag_truncated);
+#endif
     return true;
 }
 

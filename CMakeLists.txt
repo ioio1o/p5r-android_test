@@ -36,6 +36,7 @@ endif()
 option(NX_TESTS "Build the standalone unit tests" OFF)
 # The public build: no log file and no file-triggered diagnostics (runtime/src/platform.h kDiagnostics).
 option(NX_RELEASE "Public build: no nx.log file, no file-triggered diagnostics" OFF)
+option(NX_DIAGNOSTICS "Unified low-overhead diagnostics (video, buffers, render lock, audio) for Test Shoo" OFF)
 if(NX_TESTS AND NOT ANDROID)
     enable_testing()
     add_executable(gpu_pick_test tests/gpu_pick_test.cpp runtime/src/nvn/nvn_gpu_pick.cpp)
@@ -97,11 +98,10 @@ foreach(mod main sdk)
     target_include_directories(game_${mod} PRIVATE runtime/include "${NX_GEN_DIR}/${mod}")
     if(ANDROID)
         # Hidden visibility: calls between recompiled functions are direct, not through the PLT.
-        # armv8-a+crypto: cpu.h's AES/SHA paths need __ARM_FEATURE_AES/SHA2 (the NDK default armv8-a has neither).
-        # Not armv8.2-a: Cortex-A53/A73 phones (Snapdragon 685) are ARMv8.0 and its LSE atomics were SIGILL; the
-        # compiler's outline atomics still use LSE where the CPU has it.
-        target_compile_options(game_${mod} PRIVATE -O2 -fPIC -fvisibility=hidden -fno-semantic-interposition
-                               -march=armv8-a+crypto)
+        # Not armv8.2-a: Cortex-A53/A73 phones (Snapdragon 680/685) are ARMv8.0 and inline LSE atomics
+        # cause SIGILL; Clang's default outline atomics still use LSE where the CPU has it.
+        target_compile_options(game_${mod} PRIVATE -O3 -fPIC -fvisibility=hidden -fno-semantic-interposition
+                               -march=armv8-a+crypto -fomit-frame-pointer -fno-math-errno)
     elseif(APPLE)
         target_compile_options(game_${mod} PRIVATE -O2 -fvisibility=hidden)
     elseif(UNIX)
@@ -136,6 +136,7 @@ set(NX_RUNTIME_SOURCES
     runtime/src/hle_pl.cpp
     runtime/src/hle_fiber.cpp
     runtime/src/hle_movie.cpp
+    runtime/src/diagnostics.cpp
     runtime/src/input_script.cpp
     runtime/src/touch_layout.cpp
     runtime/src/perf_hint.cpp
@@ -225,12 +226,21 @@ if(ANDROID)
     add_library(${NX_GAME} SHARED ${NX_RUNTIME_SOURCES} runtime/src/platform_android.cpp
         runtime/src/platform_android_input.cpp runtime/src/platform_android_audio.cpp runtime/src/memguard_android.cpp
         "${GLUE}/android_native_app_glue.c")
-    target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include" "${GLUE}")
+    target_include_directories(${NX_GAME} PRIVATE runtime/include runtime/src "${NX_IMPORTER_DIR}" "${NX_GAME_DIR}" "${NX_VULKAN_SDK}/Include" "${NX_VULKAN_SDK}/include" "${GLUE}")
     # Our ANativeActivity_onCreate (platform_android.cpp) runs first, on the UI thread, then calls the glue's.
     set_source_files_properties("${GLUE}/android_native_app_glue.c" PROPERTIES
         COMPILE_DEFINITIONS "ANativeActivity_onCreate=glue_ANativeActivity_onCreate")
     target_link_libraries(${NX_GAME} PRIVATE ${NX_GAME_LIBS} android log aaudio mediandk)
-    target_compile_options(${NX_GAME} PRIVATE -fvisibility=hidden -fno-semantic-interposition -march=armv8-a+crypto)
+    target_compile_options(${NX_GAME} PRIVATE -O3 -fvisibility=hidden -fno-semantic-interposition -march=armv8-a+crypto -fomit-frame-pointer -fno-math-errno)
+    # Custom GPU drivers (Turnip / Mali / Panfrost): libadrenotools opens a driver .so the user imported, in place of the system Vulkan
+    # driver (platform_android.cpp). Its hook libraries (libhook_impl.so and the three *_hook.so) are packed in the
+    # APK next to lib<game>.so (android/build_apk.ps1 / build_apk.sh) and found through the app's nativeLibraryDir.
+    set(BUILD_SHARED_LIBS OFF)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+    add_subdirectory(third_party/libadrenotools adrenotools EXCLUDE_FROM_ALL)
+    target_link_libraries(${NX_GAME} PRIVATE adrenotools)
+    add_dependencies(${NX_GAME} hook_impl main_hook file_redirect_hook gsl_alloc_hook)
+    target_compile_definitions(${NX_GAME} PRIVATE NX_CUSTOM_DRIVER=1)
     # The glue's ANativeActivity_onCreate must be exported. 16 KB page alignment: Android 15+ devices with 16 KB pages.
     target_link_options(${NX_GAME} PRIVATE -u ANativeActivity_onCreate -Wl,-z,max-page-size=16384)
 elseif(APPLE)
@@ -286,4 +296,8 @@ if(NX_RELEASE)
 endif()
 if(NX_NCE)
     target_compile_definitions(${NX_GAME} PRIVATE NX_NCE=1)
+endif()
+if(NX_DIAGNOSTICS)
+    target_compile_definitions(${NX_GAME} PRIVATE NX_DIAGNOSTICS=1)
+    message(STATUS "NX_DIAGNOSTICS: unified diagnostics enabled")
 endif()

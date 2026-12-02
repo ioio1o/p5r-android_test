@@ -65,6 +65,8 @@ const Named kP5R[] = {
     {"DOWN", {0.135f, 0.49f, 0.048f, kDown, touch_label(kGlyphDown)}},
     {"LEFT", {0.085f, 0.40f, 0.048f, kLeft, touch_label(kGlyphLeft)}},
     {"RIGHT", {0.185f, 0.40f, 0.048f, kRight, touch_label(kGlyphRight)}},
+    {"L3", {0.055f, 0.58f, 0.046f, kStickL, touch_label(kGlyphL, kGlyph3)}},
+    {"R3", {0.740f, 0.82f, 0.046f, kStickR, touch_label(kGlyphR, kGlyph3)}},
 };
 
 struct Layout {
@@ -147,6 +149,20 @@ bool touch_enabled() {
     return on;
 }
 
+// NX_TOUCH_HIDE=1: on-screen controls are invisible (not drawn), but touch inputs continue to register.
+bool touch_hidden() {
+    static const bool h = [] {
+        const char* e_hide = std::getenv("NX_TOUCH_HIDE");
+        if (e_hide && e_hide[0] == '1') return true;
+        const char* e_show = std::getenv("NX_TOUCH_SHOW");
+        if (e_show && (e_show[0] == '2' || std::strcmp(e_show, "hide") == 0 || std::strcmp(e_show, "hidden") == 0)) return true;
+        const char* e_op = std::getenv("NX_TOUCH_OPACITY");
+        if (e_op && std::strcmp(e_op, "0") == 0) return true;
+        return false;
+    }();
+    return h;
+}
+
 // NX_TOUCH_MIRROR=1 (left-handed): the stick takes the right half of the screen instead of the left.
 bool touch_mirrored() {
     static const bool on = [] {
@@ -197,9 +213,17 @@ uint64_t touch_hit(float x, float y, float aspect) {
     const TouchButton* b = touch_buttons(n);
     uint64_t best = 0;
     float best_d = 1e9f;
+    constexpr uint64_t kDpadMask = kUp | kDown | kLeft | kRight;
+    uint64_t dpad_hits = 0;
     for (size_t k = 0; k < n; k++) {
         float d = std::hypot((x - b[k].x) * aspect, y - b[k].y) / b[k].r;
-        if (d < 1.35f && d < best_d) best = b[k].button, best_d = d;  // a little past the drawn edge still counts
+        if ((b[k].button & kDpadMask) && d < 1.45f) dpad_hits |= b[k].button;
+        if (d < 1.25f && d < best_d) best = b[k].button, best_d = d;  // a little past the drawn edge still counts
+    }
+    if ((best & kDpadMask) && dpad_hits) {
+        if ((dpad_hits & (kUp | kDown)) == (kUp | kDown)) dpad_hits &= (best & (kUp | kDown)) | kLeft | kRight;
+        if ((dpad_hits & (kLeft | kRight)) == (kLeft | kRight)) dpad_hits &= (best & (kLeft | kRight)) | kUp | kDown;
+        return dpad_hits;
     }
     return best;
 }

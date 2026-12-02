@@ -72,6 +72,8 @@ static void report_threads() {
 }
 
 static void watchdog(void*) {
+    plat::set_thread_name("nx watchdog");
+    plat::pin_current_thread_to_little_cores("nx watchdog");
     uint64_t last = 0, since = plat::monotonic_ns();
     bool reported = false;
     for (;;) {
@@ -158,6 +160,8 @@ static void dump_threads() {
 }
 
 static void stall_sampler(void*) {
+    plat::set_thread_name("nx stall");
+    plat::pin_current_thread_to_little_cores("nx stall");
     static const char* dump_env = std::getenv("NX_THREAD_DUMP_AT");
     uint64_t dump_at = dump_env ? plat::monotonic_ns() + uint64_t(std::atof(dump_env) * 1e9) : 0;
     uint64_t last_frame = 0, since = plat::monotonic_ns();
@@ -203,7 +207,8 @@ void log_guest_threads() { dump_threads(); }
 
 void kernel_init() {
     plat::start_thread(watchdog, nullptr, 1ull << 20);
-    plat::start_thread(stall_sampler, nullptr, 1ull << 20);
+    if (std::getenv("NX_LOG") || std::getenv("NX_STALL_LOG") || std::getenv("NX_THREAD_DUMP_AT"))
+        plat::start_thread(stall_sampler, nullptr, 1ull << 20);
 }
 
 }  // namespace nx

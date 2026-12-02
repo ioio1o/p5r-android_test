@@ -72,7 +72,7 @@ struct Latch {
     uint64_t button, until_ns;
 };
 std::vector<Latch> g_latched;
-constexpr uint64_t kMinHoldNs = 150'000'000;
+constexpr uint64_t kMinHoldNs = 25'000'000;  // 25 ms (~1.5 frames at 60 fps) so rapid taps never coalesce into a hold
 
 void release_touch(const Touch& t, uint64_t now) {
     if (t.button && now < t.down_ns + kMinHoldNs) g_latched.push_back({t.button, t.down_ns + kMinHoldNs});
@@ -82,20 +82,82 @@ bool g_gamepad = false;  // the last input came from a controller: the drawn tou
 uint64_t g_last_touch_ns = 0;  // the drawn controls dim after kTouchIdleNs without a touch
 constexpr uint64_t kTouchIdleNs = 8'000'000'000;
 
+bool gamepad_swap_abxy() {
+    static const bool swap = [] {
+        const char* e = std::getenv("NX_GAMEPAD_LAYOUT");
+        return e && std::strcmp(e, "1") == 0;
+    }();
+    return swap;
+}
+
+float stick_sens() {
+    static const float s = [] {
+        const char* e = std::getenv("NX_STICK_SENSITIVITY");
+        int v = e ? std::atoi(e) : 100;
+        if (v < 25) v = 25;
+        if (v > 300) v = 300;
+        return float(v) / 100.0f;
+    }();
+    return s;
+}
+
+float camera_sens() {
+    static const float s = [] {
+        const char* e = std::getenv("NX_CAMERA_SENSITIVITY");
+        int v = e ? std::atoi(e) : 100;
+        if (v < 25) v = 25;
+        if (v > 300) v = 300;
+        return float(v) / 100.0f;
+    }();
+    return s;
+}
+
 uint64_t key_to_button(int32_t k) {
+    if (gamepad_swap_abxy()) {
+        switch (k) {
+            case AKEYCODE_BUTTON_A:
+            case AKEYCODE_BUTTON_3: return kA;  // bottom face button (Cross / A)
+            case AKEYCODE_BUTTON_B:
+            case AKEYCODE_BUTTON_2: return kB;  // right face button (Circle / B)
+            case AKEYCODE_BUTTON_X:
+            case AKEYCODE_BUTTON_4: return kX;  // left face button (Square / X)
+            case AKEYCODE_BUTTON_Y:
+            case AKEYCODE_BUTTON_1: return kY;  // top face button (Triangle / Y)
+            default: break;
+        }
+    } else {
+        switch (k) {
+            case AKEYCODE_BUTTON_A:
+            case AKEYCODE_BUTTON_3: return kB;  // bottom face button = Nintendo B
+            case AKEYCODE_BUTTON_B:
+            case AKEYCODE_BUTTON_2: return kA;  // right face button = Nintendo A
+            case AKEYCODE_BUTTON_X:
+            case AKEYCODE_BUTTON_4: return kY;  // left face button = Nintendo Y
+            case AKEYCODE_BUTTON_Y:
+            case AKEYCODE_BUTTON_1: return kX;  // top face button = Nintendo X
+            default: break;
+        }
+    }
     switch (k) {
-        case AKEYCODE_BUTTON_A: return kB;  // bottom face button = Nintendo B
-        case AKEYCODE_BUTTON_B: return kA;  // right face button = Nintendo A
-        case AKEYCODE_BUTTON_X: return kY;
-        case AKEYCODE_BUTTON_Y: return kX;
-        case AKEYCODE_BUTTON_L1: return kL;
-        case AKEYCODE_BUTTON_R1: return kR;
-        case AKEYCODE_BUTTON_L2: return kZL;
-        case AKEYCODE_BUTTON_R2: return kZR;
-        case AKEYCODE_BUTTON_START: return kPlus;
-        case AKEYCODE_BUTTON_SELECT: return kMinus;
-        case AKEYCODE_BUTTON_THUMBL: return kStickL;
-        case AKEYCODE_BUTTON_THUMBR: return kStickR;
+        case AKEYCODE_BUTTON_L1:
+        case AKEYCODE_BUTTON_7: return kL;
+        case AKEYCODE_BUTTON_R1:
+        case AKEYCODE_BUTTON_8: return kR;
+        case AKEYCODE_BUTTON_L2:
+        case AKEYCODE_BUTTON_5:
+        case AKEYCODE_BUTTON_C: return kZL;
+        case AKEYCODE_BUTTON_R2:
+        case AKEYCODE_BUTTON_6:
+        case AKEYCODE_BUTTON_Z: return kZR;
+        case AKEYCODE_BUTTON_START:
+        case AKEYCODE_BUTTON_10:
+        case AKEYCODE_BUTTON_MODE: return kPlus;
+        case AKEYCODE_BUTTON_SELECT:
+        case AKEYCODE_BUTTON_9: return kMinus;
+        case AKEYCODE_BUTTON_THUMBL:
+        case AKEYCODE_BUTTON_11: return kStickL;
+        case AKEYCODE_BUTTON_THUMBR:
+        case AKEYCODE_BUTTON_12: return kStickR;
         case AKEYCODE_DPAD_LEFT: return kLeft;
         case AKEYCODE_DPAD_UP: return kUp;
         case AKEYCODE_DPAD_RIGHT: return kRight;
@@ -126,6 +188,7 @@ int32_t on_input(android_app*, AInputEvent* e) {
         uint64_t b = key_to_button(AKeyEvent_getKeyCode(e));
         if (!b) return 0;
         g_gamepad = true;
+        note_controller(AInputEvent_getDeviceId(e));
         if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_DOWN)
             g_pad_buttons.buttons |= b;
         else if (AKeyEvent_getAction(e) == AKEY_EVENT_ACTION_UP)
@@ -135,14 +198,30 @@ int32_t on_input(android_app*, AInputEvent* e) {
     if (type != AINPUT_EVENT_TYPE_MOTION) return 0;
     if ((src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
         g_gamepad = true;
-        auto axis = [&](int32_t a) {
-            float v = AMotionEvent_getAxisValue(e, a, 0);
-            return std::fabs(v) < 0.15f ? 0 : int32_t(std::clamp(v, -1.f, 1.f) * kStickMax);
+        note_controller(AInputEvent_getDeviceId(e));
+        // Radial 2D deadzone so circular physical sticks still reach 100% magnitude on diagonals.
+        auto stick_axes = [&](int32_t ax, int32_t ay, int32_t& out_x, int32_t& out_y) {
+            float x = AMotionEvent_getAxisValue(e, ax, 0);
+            float y = -AMotionEvent_getAxisValue(e, ay, 0);
+            constexpr float kDeadzone = 0.12f;
+            constexpr float kOuter = 0.95f;
+            float mag = std::hypot(x, y);
+            if (mag <= kDeadzone) {
+                out_x = 0;
+                out_y = 0;
+                return;
+            }
+            float scaled = std::min(1.0f, (mag - kDeadzone) / (kOuter - kDeadzone));
+            float inv = scaled / mag;
+            out_x = int32_t(std::clamp(x * inv, -1.f, 1.f) * kStickMax);
+            out_y = int32_t(std::clamp(y * inv, -1.f, 1.f) * kStickMax);
         };
-        g_pad_buttons.lx = axis(AMOTION_EVENT_AXIS_X);
-        g_pad_buttons.ly = -axis(AMOTION_EVENT_AXIS_Y);
-        g_pad_buttons.rx = axis(AMOTION_EVENT_AXIS_Z);
-        g_pad_buttons.ry = -axis(AMOTION_EVENT_AXIS_RZ);
+        stick_axes(AMOTION_EVENT_AXIS_X, AMOTION_EVENT_AXIS_Y, g_pad_buttons.lx, g_pad_buttons.ly);
+        int32_t rx = 0, ry = 0;
+        stick_axes(AMOTION_EVENT_AXIS_Z, AMOTION_EVENT_AXIS_RZ, rx, ry);
+        if (!rx && !ry) stick_axes(AMOTION_EVENT_AXIS_RX, AMOTION_EVENT_AXIS_RY, rx, ry);
+        g_pad_buttons.rx = rx;
+        g_pad_buttons.ry = ry;
         float hx = AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_HAT_X, 0);
         float hy = AMotionEvent_getAxisValue(e, AMOTION_EVENT_AXIS_HAT_Y, 0);
         g_pad_buttons.buttons &= ~(kLeft | kRight | kUp | kDown | kZL | kZR);
@@ -170,7 +249,11 @@ int32_t on_input(android_app*, AInputEvent* e) {
         g_h = float(ANativeWindow_getHeight(w));
     }
     if (kind == AMOTION_EVENT_ACTION_DOWN || kind == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+        if (kind == AMOTION_EVENT_ACTION_DOWN) g_touches.clear();  // primary touch start guarantees no prior fingers remain
         float x = AMotionEvent_getX(e, index), y = AMotionEvent_getY(e, index);
+        int32_t id = AMotionEvent_getPointerId(e, index);
+        g_touches.erase(std::remove_if(g_touches.begin(), g_touches.end(), [&](const Touch& t) { return t.id == id; }),
+                        g_touches.end());
         g_gamepad = false;
         size_t drawn = 0;
         touch_buttons(drawn);
@@ -178,10 +261,10 @@ int32_t on_input(android_app*, AInputEvent* e) {
             uint64_t b = touch_hit(x / g_w, y / g_h, g_w / g_h);
             bool left = !b && touch_stick_side(x / g_w);
             Stick stick = b ? kNoStick : left ? kLeftStick : touch_right_stick() ? kRightStick : kNoStick;
-            if (b || stick) g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, stick, b, now});
+            if (b || stick) g_touches.push_back({id, x, y, x, y, stick, b, now});
         } else {
             bool left = x < g_w * 0.5f;
-            g_touches.push_back({AMotionEvent_getPointerId(e, index), x, y, x, y, left ? kLeftStick : kNoStick,
+            g_touches.push_back({id, x, y, x, y, left ? kLeftStick : kNoStick,
                                  left ? 0 : touch_button(x, y), now});
         }
     } else if (kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP ||
@@ -196,12 +279,26 @@ int32_t on_input(android_app*, AInputEvent* e) {
                                        }),
                         g_touches.end());
     } else if (kind == AMOTION_EVENT_ACTION_MOVE) {
-        for (size_t k = 0; k < AMotionEvent_getPointerCount(e); k++) {
+        size_t drawn = 0;
+        touch_buttons(drawn);
+        size_t count = AMotionEvent_getPointerCount(e);
+        // Prune any touch whose pointer id is no longer reported by Android (prevents stuck ZR/buttons).
+        g_touches.erase(std::remove_if(g_touches.begin(), g_touches.end(),
+                                       [&](const Touch& t) {
+                                           for (size_t k = 0; k < count; k++)
+                                               if (AMotionEvent_getPointerId(e, k) == t.id) return false;
+                                           return true;
+                                       }),
+                        g_touches.end());
+        for (size_t k = 0; k < count; k++) {
             int32_t id = AMotionEvent_getPointerId(e, k);
             for (auto& t : g_touches)
                 if (t.id == id) {
                     t.x = AMotionEvent_getX(e, k);
                     t.y = AMotionEvent_getY(e, k);
+                    if (t.stick == kNoStick) {
+                        t.button = drawn ? touch_hit(t.x / g_w, t.y / g_h, g_w / g_h) : touch_button(t.x, t.y);
+                    }
                 }
         }
     }
@@ -232,14 +329,18 @@ void read_pad(PadState& p) {
     for (const auto& t : g_touches) {
         float dx = (t.x - t.x0) / radius, dy = (t.y - t.y0) / radius;
         if (t.stick == kLeftStick) {
-            p.lx = int32_t(std::clamp(dx, -1.f, 1.f) * kStickMax);
-            p.ly = int32_t(std::clamp(-dy, -1.f, 1.f) * kStickMax);
+            float sx = dx * stick_sens();
+            float sy = -dy * stick_sens();
+            p.lx = int32_t(std::clamp(sx, -1.f, 1.f) * kStickMax);
+            p.ly = int32_t(std::clamp(sy, -1.f, 1.f) * kStickMax);
             // A drawn layout's stick pushed nearly all the way may hold a button too (Wonder: Y, dash), so running
             // needs no second thumb on the right side.
             if (drawn && std::abs(dx) > 0.85f) p.buttons |= touch_stick_full_button();
         } else if (t.stick == kRightStick) {
-            p.rx = int32_t(std::clamp(dx, -1.f, 1.f) * kStickMax);
-            p.ry = int32_t(std::clamp(-dy, -1.f, 1.f) * kStickMax);
+            float sx = dx * camera_sens();
+            float sy = -dy * camera_sens();
+            p.rx = int32_t(std::clamp(sx, -1.f, 1.f) * kStickMax);
+            p.ry = int32_t(std::clamp(sy, -1.f, 1.f) * kStickMax);
         } else {
             p.buttons |= t.button;
         }
@@ -254,7 +355,7 @@ size_t touch_overlay(OverlayShape* out, size_t max) {
     const TouchButton* b = touch_buttons(n);
     if (!n) return 0;
     std::lock_guard lk(g_in);
-    if (g_gamepad || !touch_enabled()) return 0;
+    if (g_gamepad || !touch_enabled() || touch_hidden()) return 0;
     // Dimmed to a third while nobody touches the screen (cutscenes, videos), back at once on the next touch.
     const bool idle = g_touches.empty() && monotonic_ns() - g_last_touch_ns > kTouchIdleNs;
     const float shade = touch_opacity_scale() * (idle ? 0.35f : 1.0f);

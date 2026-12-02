@@ -138,7 +138,7 @@ ServiceRegistrar r_fspsrv("fsp-srv", [] {
             c.push_object(storage);
             return 0u;
         };
-        s.cmds[202] = [](IpcCtx& c) {            // OpenDataStorageByDataId
+        s.cmds[202] = [](IpcCtx& c) {            // OpenDataStorageBySystemDataId
             auto storage = make("IStorage", [](Service& st) {
                 st.cmds[0] = [](IpcCtx& c) {     // Read(s64 offset, s64 size)
                     auto out = c.out_buf(0);

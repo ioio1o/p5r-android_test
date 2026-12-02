@@ -18,6 +18,8 @@
 #include <unistd.h>
 #endif
 
+namespace fs = std::filesystem;
+
 #include <nx/game.h>
 #include <nx/runtime.h>
 

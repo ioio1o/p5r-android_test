@@ -20,6 +20,7 @@
 #include <nx/runtime.h>
 
 #include "kernel.h"
+#include "platform.h"
 
 namespace nx {
 
@@ -255,7 +256,17 @@ uint32_t set_thread_core_mask(uint32_t handle, int32_t ideal, uint64_t mask) {
                 ideal = k;
                 break;
             }
-    if (ideal >= 0) t->core = ideal;
+    if (ideal >= 0) {
+        t->core = ideal;
+        if (t.get() == self_thread() && (ideal >= 2 || t->prio >= 44)) {
+            plat::set_thread_priority(0);
+            static const bool worker_little = [] {
+                const char* e = std::getenv("NX_WORKER_LITTLE");
+                return !(e && e[0] == '0');
+            }();
+            if (worker_little) plat::pin_current_thread_to_little_cores("guest-worker");
+        }
+    }
     return 0;
 }
 
@@ -267,7 +278,7 @@ uint32_t map_transfer_memory(uint32_t handle, uint64_t addr, uint64_t size) {
     auto tm = std::dynamic_pointer_cast<KTransferMemory>(handle_get(handle));
     if (!tm) return 0xE401;
     commit(addr, size);
-    std::memcpy(reinterpret_cast<void*>(addr), reinterpret_cast<void*>(tm->addr), std::min(size, tm->size));
+    plat::fast_memcpy(reinterpret_cast<void*>(addr), reinterpret_cast<void*>(tm->addr), std::min(size, tm->size));
     vm_set(addr, size, kMemAlias, 3);
     return 0;
 }
@@ -275,7 +286,7 @@ uint32_t map_transfer_memory(uint32_t handle, uint64_t addr, uint64_t size) {
 // UnmapTransferMemory(handle, addr, size): the contents go back to the owner.
 uint32_t unmap_transfer_memory(uint32_t handle, uint64_t addr, uint64_t size) {
     auto tm = std::dynamic_pointer_cast<KTransferMemory>(handle_get(handle));
-    if (tm) std::memcpy(reinterpret_cast<void*>(tm->addr), reinterpret_cast<void*>(addr), std::min(size, tm->size));
+    if (tm) plat::fast_memcpy(reinterpret_cast<void*>(tm->addr), reinterpret_cast<void*>(addr), std::min(size, tm->size));
     decommit(addr, size);
     vm_set(addr, size, kMemFree, 0);
     return 0;
@@ -292,7 +303,7 @@ void set_tls_template(uint64_t start, uint64_t end) {
 }
 
 void init_tls_block(uint64_t block) {
-    if (!g_tls_template.empty()) std::memcpy(reinterpret_cast<void*>(block + 0x10), g_tls_template.data(), g_tls_template.size());
+    if (!g_tls_template.empty()) plat::fast_memcpy(reinterpret_cast<void*>(block + 0x10), g_tls_template.data(), g_tls_template.size());
 }
 
 }  // namespace nx

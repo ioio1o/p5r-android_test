@@ -105,7 +105,7 @@ bool staging_wanted(uint64_t size) {
         return e && e[0] == '0';
     }();
     uint64_t ring = frame_ring_size();
-    return always || !ring || frame_upload_used() + size > ring / 4 || size > ring / 8;
+    return always || !ring || frame_upload_used() + size > ring / 2 || size > ring / 4;
 }
 
 // Which uploads may get a staging buffer at all: 1 MB and up, and, once this submit has put a quarter of the ring
@@ -267,7 +267,8 @@ void upload_texture(VkCommandBuffer cb, const Texture& t, GpuImage& img, uint64_
         uint32_t tb = bc_decoded_bytes(t.format), slices = img.view_type == VK_IMAGE_VIEW_TYPE_3D ? layers : img.layers;
         uint64_t total = 0;
         for (const auto& l : levels) total += uint64_t(l.width) * l.height * slices * tb;
-        Upload u = upload_alloc(total, 16);
+        Upload u = texture_stage(total);
+        if (!u.ptr) return;
         uint64_t at = 0;
         for (uint32_t k = 0; k < levels.size(); k++) {
             bc_decode(t.format, linear.data() + levels[k].offset, levels[k].width, levels[k].height, slices, u.ptr + at);

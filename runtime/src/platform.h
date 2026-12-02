@@ -33,6 +33,11 @@ void sleep_ns(int64_t ns);
 void yield();
 void set_thread_name(const char* name);
 int64_t current_thread_id();  // the host OS thread id
+void pin_current_thread_to_big_cores(const char* thread_name);
+void pin_current_thread_to_core(int core_id, const char* thread_name);
+void pin_current_thread_to_little_cores(const char* thread_name);
+void reset_current_thread_affinity(const char* thread_name);
+void set_thread_priority(int priority);
 // Samples the given threads (thread CPU time, 1 kHz) for `seconds`: host pc, a few host frames and the guest lr
 // (read through guest_lr[k], the thread's x30). Writes one line per sample to `path`:
 //   <tid> <guest lr> <module>:<offset> [<module>:<offset> ...]   (host pc first, then callers)
@@ -47,6 +52,8 @@ int fseek64(FILE* f, int64_t off, int origin);
 // Positional read, safe with other threads reading the same FILE (no shared file position). Bytes read.
 uint64_t read_at(FILE* f, int64_t off, void* buf, uint64_t size);
 bool make_dirs(const std::string& path);
+const char* get_pipeline_cache_path();
+void fast_memcpy(void* dst, const void* src, size_t n);
 
 // ---- output ----
 void log_line(const char* line);  // stderr / logcat
@@ -80,6 +87,10 @@ struct PadState {
     int32_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 void read_pad(PadState& p);  // player 1
+// Player 1's vibration, 0 (off) .. 1 (strongest), whenever the game changes it; it holds until the next call.
+// Android: an external controller's motors, else the device's own; nothing elsewhere.
+// NX_VIBRATION=<0..100>: the strength in percent, 0 off.
+void rumble(float strength);
 // Touch controls to draw over the picture (touch_layout.cpp, platform_android_input.cpp): circles at x, y (0..1
 // across the landscape screen), radius r (a fraction of its height), opacity alpha, and a label drawn in the middle
 // (touch_label(): up to two glyphs of kFont in nvn/nvn_present.cpp; 0 none). 0 where nothing is drawn.
@@ -140,7 +151,11 @@ struct AudioDiagnostics {
     uint64_t truncations = 0, max_pending = 0;
     uint64_t latency_ok = 0, latency_early = 0;
 };
+#if defined(__ANDROID__)
 AudioDiagnostics audio_diagnostics();
+#else
+inline AudioDiagnostics audio_diagnostics() { return {}; }
+#endif
 
 // Vulkan: the loader's vkGetInstanceProcAddr and the surface extension of this platform.
 void* vulkan_get_instance_proc_addr();
@@ -149,3 +164,12 @@ const char* vulkan_surface_extension();
 int vulkan_create_surface(void* instance, void* native_window, uint64_t* surface, void* gipa);
 
 }  // namespace nx::plat
+
+namespace nx::platform {
+using nx::plat::pin_current_thread_to_big_cores;
+using nx::plat::pin_current_thread_to_core;
+using nx::plat::pin_current_thread_to_little_cores;
+using nx::plat::place_fast_cores;
+using nx::plat::reset_current_thread_affinity;
+using nx::plat::set_thread_priority;
+}
