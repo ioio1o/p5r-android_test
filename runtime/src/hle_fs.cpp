@@ -658,11 +658,11 @@ void GetEntryType(CPU& c) {  // (DirectoryEntryType* out, path)
         c.x[0] = kOk;
         return;
     }
-    if (std::string rel; image_rel(guest, rel)) {
+    if (std::string rel; image_rel(trace.path, rel)) {
         if (find_virtual_str(rel) || !mod_file(rel).empty()) {
             st<uint32_t>(c.x[0], 1);
             trace.count = 1;
-        c.x[0] = kOk;
+            c.x[0] = kOk;
             return;
         }
         const nxi::GameImage::Entry* e = game_image()->find(rel);
@@ -683,7 +683,7 @@ void GetEntryType(CPU& c) {  // (DirectoryEntryType* out, path)
     }
     st<uint32_t>(c.x[0], fs::is_directory(p) ? 0 : 1);
     trace.count = 1;
-        c.x[0] = kOk;
+    c.x[0] = kOk;
 }
 
 void OpenFile(CPU& c) {  // (FileHandle* out, path, int mode: 1 read, 2 write, 4 append)
