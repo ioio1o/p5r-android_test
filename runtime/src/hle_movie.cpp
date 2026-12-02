@@ -37,6 +37,7 @@
 
 #include <nx/runtime.h>
 
+#include "diagnostics.h"
 #include "media_image.h"
 #include "platform.h"
 
@@ -172,6 +173,8 @@ struct Decoder {
     int32_t color = 0, codec_stride = 0, codec_rows = 0, crop_left = 0, crop_top = 0;
     std::string codec_name;
     bool is_planar = false;
+    bool has_planes = false;
+    uint32_t plane_off[3] = {}, plane_col[3] = {}, plane_row[3] = {};
     bool eos_sent = false;   // the game's end of stream went to the codec
     bool codec_eos = false;  // the end-of-stream picture came out
 #endif
@@ -231,6 +234,41 @@ void to_nv12(const Decoder& d, const uint8_t* src, size_t size, std::vector<uint
         }
     }
     out.resize(size_t(w) * h * 3 / 2);
+    diag::movie_frame_alloc(out.size(), out.capacity());
+    if (d.has_planes && d.plane_row[0] > 0 && d.plane_row[1] > 0 && d.plane_row[2] > 0) {
+        const size_t y_stride = d.plane_row[0];
+        const size_t y_off = d.plane_off[0] + size_t(d.crop_top) * y_stride + size_t(d.crop_left);
+        for (int32_t r = 0; r < h; r++) {
+            size_t at = y_off + size_t(r) * y_stride;
+            if (at + w > size) return;
+            std::memcpy(out.data() + size_t(r) * w, src + at, size_t(w));
+        }
+        uint8_t* uv = out.data() + size_t(w) * h;
+        const size_t u_stride = d.plane_row[1], v_stride = d.plane_row[2];
+        const size_t u_step = d.plane_col[1] ? d.plane_col[1] : 1;
+        const size_t v_step = d.plane_col[2] ? d.plane_col[2] : 1;
+        const size_t u_off = d.plane_off[1] + size_t(d.crop_top / 2) * u_stride + size_t(d.crop_left / 2) * u_step;
+        const size_t v_off = d.plane_off[2] + size_t(d.crop_top / 2) * v_stride + size_t(d.crop_left / 2) * v_step;
+        if (u_step == 2 && v_step == 2 && u_stride == v_stride && v_off == u_off + 1) {
+            for (int32_t r = 0; r < h / 2; r++) {
+                size_t at = u_off + size_t(r) * u_stride;
+                if (at + w > size) return;
+                std::memcpy(uv + size_t(r) * w, src + at, size_t(w));
+            }
+            return;
+        }
+        for (int32_t r = 0; r < h / 2; r++) {
+            size_t u_at = u_off + size_t(r) * u_stride;
+            size_t v_at = v_off + size_t(r) * v_stride;
+            for (int32_t x = 0; x < w / 2; x++) {
+                size_t ui = u_at + size_t(x) * u_step, vi = v_at + size_t(x) * v_step;
+                if (ui >= size || vi >= size) return;
+                uv[size_t(r) * w + 2 * x] = src[ui];
+                uv[size_t(r) * w + 2 * x + 1] = src[vi];
+            }
+        }
+        return;
+    }
     const size_t y0 = size_t(d.crop_top) * stride + d.crop_left;
     for (int32_t r = 0; r < h; r++) {
         size_t at = y0 + size_t(r) * stride;
@@ -300,6 +338,9 @@ void read_codec_format(Decoder& d) {
 
     log("movie: codec output: color format %#x (planar %d), stride %d, slice height %d, crop at %d,%d (%s)", d.color,
         d.is_planar, d.codec_stride, d.codec_rows, d.crop_left, d.crop_top, AMediaFormat_toString(f));
+    diag::movie_buffers(uint64_t(output_slots()), d.nv12_size(),
+                        uint64_t(d.max_input > 0 ? d.max_input : 0), uint64_t(d.codec_stride),
+                        uint64_t(d.codec_rows));
     AMediaFormat_delete(f);
 }
 
@@ -333,11 +374,15 @@ bool pump(Decoder& d, int64_t wait_us) {
         size_t size = 0;
         uint8_t* buf = AMediaCodec_getOutputBuffer(d.codec, size_t(o), &size);
         const uint64_t t0 = plat::monotonic_ns();
-        if (buf && info.size > 0)
+        if (buf && info.size > 0) {
             to_nv12(d, buf + info.offset, size_t(info.size), d.frames[slot]);
-        else
+            const uint64_t t1 = plat::monotonic_ns();
+            d.win.convert_ns += t1 - t0;
+            diag::movie_convert(t1 - t0, t1);
+        } else {
             d.frames[slot].clear();
-        d.win.convert_ns += plat::monotonic_ns() - t0;
+            d.win.convert_ns += plat::monotonic_ns() - t0;
+        }
         d.win.decoded++;
         AMediaCodec_releaseOutputBuffer(d.codec, size_t(o), false);
         const bool eos = info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
@@ -347,33 +392,64 @@ bool pump(Decoder& d, int64_t wait_us) {
         d.decoded += info.size > 0;
         any = true;
     }
-    d.win.max_pump_ns = std::max(d.win.max_pump_ns, plat::monotonic_ns() - pump_from);
+    const uint64_t pump_to = plat::monotonic_ns();
+    const uint64_t pump_ns = pump_to - pump_from;
+    d.win.max_pump_ns = std::max(d.win.max_pump_ns, pump_ns);
+    diag::movie_pump(pump_ns, pump_to);
     return any;
 }
 
 // The device's VP9 decoder, configured for the video (null: none, black frames).
 AMediaCodec* make_codec(Decoder& d) {
-    AMediaCodec* c = AMediaCodec_createDecoderByType("video/x-vnd.on2.vp9");
-    if (!c) return nullptr;
-    AMediaFormat* f = AMediaFormat_new();
-    AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/x-vnd.on2.vp9");
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, d.width);
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, d.height);
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, d.max_input);
-    AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F420888);  // COLOR_FormatYUV420Flexible
-    media_status_t st = AMediaCodec_configure(c, f, nullptr, nullptr, 0);
-    AMediaFormat_delete(f);
-    if (st != AMEDIA_OK) {
-        log("movie: the VP9 decoder refused %dx%d (%d): black frames", d.width, d.height, int(st));
-        AMediaCodec_delete(c);
+    auto try_configure = [&](AMediaCodec* c) -> bool {
+        if (!c) return false;
+        AMediaFormat* f = AMediaFormat_new();
+        AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/x-vnd.on2.vp9");
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, d.width);
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, d.height);
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, d.max_input);
+        AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0x7F420888);  // COLOR_FormatYUV420Flexible
+        media_status_t st = AMediaCodec_configure(c, f, nullptr, nullptr, 0);
+        if (st != AMEDIA_OK) {
+            AMediaFormat_delete(f);
+            f = AMediaFormat_new();
+            AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/x-vnd.on2.vp9");
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, d.width);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, d.height);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_MAX_INPUT_SIZE, d.max_input);
+            st = AMediaCodec_configure(c, f, nullptr, nullptr, 0);
+        }
+        AMediaFormat_delete(f);
+        return st == AMEDIA_OK;
+    };
+    const bool force_sw = std::getenv("NX_MOVIE_SW") != nullptr;
+    AMediaCodec* c = nullptr;
+    if (!force_sw) {
+        c = AMediaCodec_createDecoderByType("video/x-vnd.on2.vp9");
+        if (c && !try_configure(c)) {
+            AMediaCodec_delete(c);
+            c = nullptr;
+        }
+    }
+    if (!c) {
+        for (const char* sw : {"c2.android.vp9.decoder", "OMX.google.vp9.decoder"}) {
+            c = AMediaCodec_createCodecByName(sw);
+            if (c && try_configure(c)) break;
+            if (c) {
+                AMediaCodec_delete(c);
+                c = nullptr;
+            }
+        }
+    }
+    if (!c) {
+        log("movie: no VP9 decoder accepted %dx%d: black frames", d.width, d.height);
         return nullptr;
     }
     char* name = nullptr;
     if (AMediaCodec_getName(c, &name) == AMEDIA_OK && name) {
         log("movie: VP9 decoder %s", name);
         d.codec_name = name;
-        d.is_planar = (d.codec_name.find(".mtk.") != std::string::npos ||
-                       d.codec_name.find(".MTK.") != std::string::npos ||
+        d.is_planar = (d.codec_name.find(".MTK.") != std::string::npos ||
                        d.codec_name.find(".android.") != std::string::npos ||
                        d.codec_name.find(".google.") != std::string::npos);
         AMediaCodec_releaseName(c, name);
@@ -450,6 +526,8 @@ void DecoderConfigure(CPU& c) {
     md_get(c.x[1], "max-input-size", d->max_input);
     if (d->max_input <= 0) d->max_input = 2 << 20;
     log("movie: decoder configured %dx%d, input buffers of %d bytes", d->width, d->height, d->max_input);
+    diag::movie_buffers(uint64_t(output_slots()), d->nv12_size(), uint64_t(d->max_input), uint64_t(d->stride()),
+                        uint64_t(d->rows()));
 #if defined(__ANDROID__)
     if (!d->codec && d->width > 0 && d->height > 0) d->codec = make_codec(*d);
 #endif
@@ -524,6 +602,7 @@ void movie_pump_thread(CPU& c) {
                 const double s = double(now - d->win_from_ns) / 1e9;
                 int busy = 0;
                 for (const auto& o : d->outputs) busy += o.busy;
+                diag::movie_queues(d->to_codec.size(), d->ready.size(), uint64_t(busy));
                 log("movie: per s: sent %.1f, decoded %.1f, acquired %.1f (+%.1f empty), got %.1f, released %.1f; "
                     "longest gap between gots %.0f ms; convert %.2f ms, copy %.2f ms, send wait %.2f ms per picture, "
                     "longest pump %.2f ms; queued for the codec %zu, ready %zu, slots busy %d",
@@ -670,7 +749,9 @@ void DecoderSendInputBufferForDecode(CPU& c) {
             output = pump(*d, 4000);
             for (int k = 0; (flags & kEndOfStream) && !d->codec_eos && k < 100 && d->free_slot() >= 0; k++)
                 output |= pump(*d, 20000);
-            d->win.send_wait_ns += plat::monotonic_ns() - t0;
+            const uint64_t t1 = plat::monotonic_ns();
+            d->win.send_wait_ns += t1 - t0;
+            diag::movie_send_wait(t1 - t0, t1);
             d->win.sent++;
             d->last_sent_ns = plat::monotonic_ns(), d->starve_logged = false, d->last_sent_pts = pts;
         } else
@@ -740,6 +821,7 @@ void DecoderGetOutputBuffer(CPU& c) {
     }
     const uint64_t t1 = plat::monotonic_ns();
     d->win.copy_ns += t1 - t0;
+    diag::movie_copy(t1 - t0, t1);
     d->win.got++;
     d->last_got_pts = d->outputs[index].pts;
     g_movie_last_pts = d->last_got_pts, g_movie_gots++;
@@ -763,6 +845,8 @@ void DecoderGetOutputBufferSize(CPU& c) {
     if (!d) return void(c.x[0] = kTryAgain);
     if (c.x[1]) st<int32_t>(c.x[1], int32_t(d->nv12_size()));
     if (c.x[2]) st<int32_t>(c.x[2], output_slots());
+    diag::movie_buffers(uint64_t(output_slots()), d->nv12_size(), uint64_t(d->max_input > 0 ? d->max_input : 0),
+                        uint64_t(d->stride()), uint64_t(d->rows()));
     c.x[0] = 0;
 }
 
