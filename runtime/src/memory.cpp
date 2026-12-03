@@ -48,9 +48,11 @@ bool skyline_plugin_slot_available() {
 
 void memory_init() {
 #if defined(__ANDROID__)
-    if (!plat::reserve(kModuleBase, 0x40000000ull) && !plat::reserve(kModuleBase, 0x20000000ull)) {
+    if (!plat::reserve(kModuleBase, 0x20000000ull)) {
         reserve_flex(kModuleBase, 0x20000000ull, "modules", 0x40000000ull);
     }
+    // Skyline: four 256 MiB plugin slots after the game modules (main.cpp maps plugins from 0x4030000000).
+    g_skyline_plugin_slot_available = plat::reserve(0x4030000000ull, 0x40000000ull);
     reserve_flex(kHeapBase, kHeapMax, "heap");
     if (!plat::reserve(kAliasBase, kAliasSize)) {
         // If a contiguous 64 GiB range is fragmented by ASLR on this kernel, try 16 GiB (4x the heap) or 8 GiB.
