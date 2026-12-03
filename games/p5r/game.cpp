@@ -2,6 +2,7 @@
 // game, and what only P5R needs. The game draws through NVN (Atlus' GFD engine); its shaders live in the GFD shader
 // caches BASE/GFDNXHHPRESET*.GSC of ALL_USEU.CPK (tools/gsc_shaders.py). Notes: games/p5r/PROGRESO.md.
 #include <algorithm>
+#include "nvn/nvn_ultrawide.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -96,7 +97,6 @@ uint64_t g_main_base = 0;
 void apply_native_aspect_patch(const LoadedModule& main) {
     constexpr uint64_t kOffset = 0xCE3CC8;
     constexpr uint32_t kOriginal[2] = {0x5291C728u, 0x72A7FC68u};
-    constexpr uint32_t kTwentyNine[2] = {0x52871C88u, 0x72A801C8u};
 
     if (!main.info || kOffset + sizeof(kOriginal) > main.info->text_size) {
         log("p5r: native 20:9 patch skipped: aspect instructions are outside main text");
@@ -112,15 +112,28 @@ void apply_native_aspect_patch(const LoadedModule& main) {
         return;
     }
 
+    // The aspect follows the display (NX_ULTRAWIDE: 1/auto = the screen's shape, or W:H / WxH), never a fixed 20:9.
+    setenv("NX_ULTRAWIDE", "1", 0);  // the toggle implies it unless config.txt already set it
+    const float k = ::nx::nvn::uw_factor();
+    if (!(k > 1.0f)) {
+        log("p5r: native aspect patch skipped: the display is not wider than 16:9 (NX_ULTRAWIDE off or a 16:9 screen)");
+        return;
+    }
+    const float aspect = float(16.0 / 9.0) * k;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &aspect, sizeof bits);
+    // movz w8, #low16 ; movk w8, #high16, lsl 16: the original two instructions, for any aspect.
+    const uint32_t patched[2] = {0x52800000u | ((bits & 0xFFFFu) << 5) | 8u, 0x72A00000u | ((bits >> 16) << 5) | 8u};
+
     bool used_rwx = false;
-    if (!nce::write_code_checked(address, kTwentyNine, sizeof(kTwentyNine), true, &used_rwx)) {
+    if (!nce::write_code_checked(address, patched, sizeof(patched), true, &used_rwx)) {
         log("p5r: native 20:9 patch failed: could not write main+%llx",
             (unsigned long long)kOffset);
         return;
     }
 
-    log("p5r: native 20:9 aspect patch applied at main+%llx (20:9, %s write)",
-        (unsigned long long)kOffset, used_rwx ? "RWX" : "RW fallback");
+    log("p5r: native aspect patch applied at main+%llx (aspect %.4f = 16:9 x %.4f, %s write)",
+        (unsigned long long)kOffset, double(aspect), double(k), used_rwx ? "RWX" : "RW fallback");
 }
 #endif
 constexpr double kTicks = 19.2e6;  // the system tick the engine times its frames with

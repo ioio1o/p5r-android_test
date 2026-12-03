@@ -60,14 +60,22 @@ uint32_t uw_widen(uint32_t w) {
 }
 
 bool uw_widen_texture(Texture& t) {
-    // Render targets (flags 8), the window textures (display, 1) and the scene colour (flags 0); not packaged assets (4).
-    if (!uw_on() || t.target != 1 || (t.flags & 4) || t.width < 16 || t.height < 9) return false;
+    // Render targets, the window textures (display, 1) and the scene colour; not packaged assets. P5R's render targets
+    // are flags 0xc and its window textures 0xd (logs), so the 4 bit is set on them too: a packaged asset is a texture
+    // with the 4 bit and neither display (1) nor compressible (8).
+    if (!uw_on() || t.target != 1 || t.width < 16 || t.height < 9) return false;
     double r = double(t.width) / double(t.height);
     if (std::fabs(r - k169) / k169 > 0.03) return false;
-    static std::map<std::string, int> seen;  // each distinct widened shape once, for the study log
+    const bool packaged = (t.flags & 4) && !(t.flags & (1u | 8u));
+    static std::mutex seen_lock;
+    static std::map<std::string, int> seen;  // each distinct 16:9 shape once, for the study log
     char key[64];
     std::snprintf(key, sizeof key, "%ux%u f%x fmt%x", t.width, t.height, t.flags, t.format);
-    if (seen[key]++ == 0) log("nvn: ultrawide: widening %s", key);
+    {
+        std::lock_guard lk(seen_lock);
+        if (seen[key]++ == 0) log("nvn: ultrawide: %s %s", packaged ? "keeping 16:9 (packaged asset)" : "widening", key);
+    }
+    if (packaged) return false;
     t.width = uw_widen(t.width);
     t.uw = true;
     return true;
