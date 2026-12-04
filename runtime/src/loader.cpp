@@ -102,22 +102,23 @@ thread_local bool t_plugin_trace_active = false;
 // ---- logging --------------------------------------------------------------------------------------------------
 
 void log(const char* fmt, ...) {
-#if defined(__ANDROID__)
-    // Diagnostic build: runtime logging enabled by default to capture engine/GPU diagnostics.
-    // Set NX_ENABLE_LOG=0 to disable logging.
-    static const bool s_enabled = [] {
-        const char* e = std::getenv("NX_ENABLE_LOG");
-        if (!e) return true;
-        return e[0] != '0' && std::strcmp(e, "false") != 0;
-    }();
-    if (!s_enabled) return;
-#endif
     char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+#if defined(__ANDROID__)
+    // NX_ENABLE_LOG=0 silences logcat only. nx.log (below) is always written: the launcher's log export reads it, and
+    // with logging fully off it kept exporting the previous build's file as if it were the current run.
+    static const bool s_logcat = [] {
+        const char* e = std::getenv("NX_ENABLE_LOG");
+        if (!e) return true;
+        return e[0] != '0' && std::strcmp(e, "false") != 0;
+    }();
+    if (s_logcat) plat::log_line(buf);
+#else
     plat::log_line(buf);
+#endif
     const char* path = std::getenv("NX_LOG");
     std::string default_path;
     if (!path) {
