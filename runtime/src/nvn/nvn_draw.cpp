@@ -1265,12 +1265,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (lt && lt->format == 0x25 && (lt->flags & 8)) uw_ui_vertex_shader(vs);
         }
         // NX_UW_UI=learn: only the vertex shaders learned above; default: every draw without depth test (screen-space UI).
-        // A learned UI vertex shader is shared with world draws (P5R's decals: 21a2b7b4, bbc078da draw into a UI layer and
-        // into the world). Those copy the clip position into a varying the fragment shader turns into a screen uv, so
-        // squeezing only gl_Position tears them (ghost, rippled footsteps). A depth-tested draw into a widened target is
-        // world geometry: never squeezed. NX_UW_UI_DEPTH=1 restores the old behaviour.
-        static const bool uw_ui_depth = std::getenv("NX_UW_UI_DEPTH") != nullptr;
-        const bool ui_pick = !s_uw_cam_patch || ((s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : true) && (uw_ui_depth || !g_state.depth.depth_test));
+        const bool ui_pick = !s_uw_cam_patch || (s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : !g_state.depth.depth_test);
         if (g_uw_wide && uw_vs_scaled(vs) && ui_pick) {
             // A short draw (a triangle or a quad) that samples a widened render target is a screen-space pass (post
             // chain, composite): it already covers the widened target.

@@ -239,7 +239,7 @@ bool uw_is_ui_vertex_shader(const ShaderInfo* vs) {
 bool uw_fs_fragx(const ShaderInfo* fs) {
     static const std::string list = [] {
         const char* e = std::getenv("NX_UW_FRAGX");
-        return std::string(e ? e : "0");  // off: those decals read their uv from a varying, not gl_FragCoord
+        return std::string(e ? e : "40869c9ceff9e22a,608c8d3818e4b8ea");
     }();
     return fs && !fs->hash.empty() && list != "0" && list.find(fs->hash) != std::string::npos;
 }
