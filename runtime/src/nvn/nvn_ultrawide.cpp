@@ -256,6 +256,8 @@ enum : uint32_t {
     OpFunction = 54, OpFunctionEnd = 56, OpVariable = 59, OpLoad = 61, OpStore = 62, OpAccessChain = 65,
     OpDecorate = 71, OpMemberDecorate = 72, OpCompositeExtract = 81, OpCompositeInsert = 82, OpConstant = 43,
     OpFMul = 133, OpReturn = 253, OpStructType = 30,
+    OpTypeBool = 20, OpFNegate = 127, OpLogicalOr = 166, OpSelect = 169, OpFOrdLessThanEqual = 188,
+    OpFOrdGreaterThanEqual = 190,
     DecorationBuiltIn = 11, DecorationSpecId = 1, BuiltInPosition = 0, StorageOutput = 3, ModelVertex = 0,
 };
 bool is_header_op(uint32_t op) {  // before the types: capabilities .. annotations
@@ -277,7 +279,7 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) 
         insts.push_back({i, in[i] & 0xffff, len});
         i += len;
     }
-    uint32_t bound = in[3], entry = 0, f32 = 0, u32 = 0, v4f = 0, ptr_v4f = 0, zero = 0;
+    uint32_t bound = in[3], entry = 0, f32 = 0, u32 = 0, v4f = 0, ptr_v4f = 0, zero = 0, boolt = 0;
     uint32_t block = 0, member = 0, position_var = 0;
     std::map<uint32_t, uint32_t> struct_ptr;
     size_t first_function = in.size(), first_type = in.size();
@@ -290,6 +292,7 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) 
         else if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBuiltIn && w[3] == BuiltInPosition)
             position_var = w[1];
         else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) f32 = w[1];
+        else if (n.op == OpTypeBool && n.len == 2) boolt = w[1];
         else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32 && w[3] == 0) u32 = w[1];
         else if (n.op == OpTypeVector && n.len == 4 && w[2] == f32 && w[3] == 4) v4f = w[1];
         else if (n.op == OpTypePointer && n.len == 4 && w[2] == StorageOutput) {
@@ -320,6 +323,17 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) 
         if (!zero) zero = bound++, globals.insert(globals.end(), {(4u << 16) | OpConstant, u32, zero, member});
     }
     globals.insert(globals.end(), {(4u << 16) | OpSpecConstant, f32, spec, 0x3f800000u});
+    // Edge pinning (NX_UW_PIN=0 turns it off): a vertex at the screen's edge (|x| >= 0.999 w) stays there instead of being
+    // scaled, so fades, dimmers and backdrops that cover the 16:9 screen cover the whole widened one, while the
+    // layout between them is still squeezed into the centred 16:9 area.
+    const char* pin_env = std::getenv("NX_UW_PIN");
+    const bool pin = !(pin_env && pin_env[0] == '0');
+    uint32_t edge_c = 0;
+    if (pin) {
+        if (!boolt) boolt = bound++, globals.insert(globals.end(), {(2u << 16) | OpTypeBool, boolt});
+        edge_c = bound++;
+        globals.insert(globals.end(), {(4u << 16) | OpConstant, f32, edge_c, 0x3f7fbe77u});  // 0.999
+    }
 
     out.assign(in.begin(), in.begin() + 5);
     uint32_t function = 0;
@@ -339,7 +353,19 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) 
             out.insert(out.end(), {(4u << 16) | OpLoad, v4f, v, p});
             out.insert(out.end(), {(5u << 16) | OpCompositeExtract, f32, x, v, 0});
             out.insert(out.end(), {(5u << 16) | OpFMul, f32, m, x, spec});
-            out.insert(out.end(), {(6u << 16) | OpCompositeInsert, v4f, r, m, v, 0});
+            uint32_t xo = m;
+            if (pin) {
+                uint32_t wv = bound++, thr = bound++, nthr = bound++, ge = bound++, le = bound++, edge = bound++;
+                xo = bound++;
+                out.insert(out.end(), {(5u << 16) | OpCompositeExtract, f32, wv, v, 3});
+                out.insert(out.end(), {(5u << 16) | OpFMul, f32, thr, wv, edge_c});
+                out.insert(out.end(), {(4u << 16) | OpFNegate, f32, nthr, thr});
+                out.insert(out.end(), {(5u << 16) | OpFOrdGreaterThanEqual, boolt, ge, x, thr});
+                out.insert(out.end(), {(5u << 16) | OpFOrdLessThanEqual, boolt, le, x, nthr});
+                out.insert(out.end(), {(5u << 16) | OpLogicalOr, boolt, edge, ge, le});
+                out.insert(out.end(), {(6u << 16) | OpSelect, f32, xo, edge, x, m});
+            }
+            out.insert(out.end(), {(6u << 16) | OpCompositeInsert, v4f, r, xo, v, 0});
             out.insert(out.end(), {(3u << 16) | OpStore, p, r});
             returns++;
         }
