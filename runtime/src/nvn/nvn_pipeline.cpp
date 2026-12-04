@@ -104,6 +104,11 @@ VkShaderModule module_of(const ShaderInfo* s, const uint8_t* kinds = nullptr, ui
             if (patch_x_scale(code, scaled)) code.swap(scaled);
             else log("nvn/vk: shader %s: ultrawide x scale not patched", s->hash.c_str());
         }
+        if (s->stage == ShaderStage::Fragment && uw_on() && uw_fs_fragx(s)) {  // NX_ULTRAWIDE: gl_FragCoord.x * spec constant 0
+            std::vector<uint32_t> scaled;
+            if (patch_fragx_scale(code, scaled)) code.swap(scaled);
+            else log("nvn/vk: shader %s: ultrawide fragcoord scale not patched", s->hash.c_str());
+        }
         if (s->stage == ShaderStage::Vertex) clip_z_module(s, code);  // NX_CLIP_Z_PATCH (nvn_spirv_clip.cpp)
         if (const char* opt = std::getenv("NX_SPIRV_OPT"); opt || std::getenv("NX_SPIRV_TOOL")) {  // diagnostic: each module through `spirv-opt <flags>` (NX_SPIRV_OPT) or `<tool> in out` (NX_SPIRV_TOOL) first
             static int n = 0;
@@ -373,6 +378,9 @@ struct PipeBuild {
     VkPipelineShaderStageCreateInfo stages[2]{};
     VkSpecializationInfo spec_info{};
     float uw_x_value = 1.0f;
+    float uw_vs_data[2] = {1.0f, 1e30f};  // vertex module constants 0 (x scale) and 1 (edge pin threshold)
+    VkSpecializationInfo spec_info_fs{};
+    float uw_fx_value = 1.0f;
     uint32_t nstages = 0;
     std::vector<VkVertexInputAttributeDescription> attrs;
     std::vector<VkVertexInputBindingDescription> binds;
@@ -860,6 +868,8 @@ PipelineKey canonical_key(const PipelineKey& in) {
     k.alpha_to_coverage = (!dc.alpha_to_coverage_enable && in.alpha_to_coverage) ? 1 : 0;
     k.restart = dc.primitive_restart_enable ? 0 : in.restart;
     k.uw_x = in.uw_x;
+    k.uw_pin = in.uw_pin;
+    k.uw_fx = in.uw_fx;
     return k;
 }
 
@@ -871,7 +881,6 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
     std::memcpy(B.color_formats, key.color_formats, sizeof B.color_formats);
     VkPipelineShaderStageCreateInfo(&stages)[2] = B.stages;
     VkSpecializationInfo& spec_info = B.spec_info;
-    float& uw_x_value = B.uw_x_value;
     uint32_t& nstages = B.nstages;
     uint8_t int_kinds[16] = {};
     for (uint32_t a = 0; a < key.attrib_count && a < 16; a++) int_kinds[a] = uint8_t(vertex_int_kind(key.attribs[a].format));
@@ -898,11 +907,18 @@ std::unique_ptr<PipeBuild> prepare_graphics_pipeline(const PipelineKey& key, con
         st.stage = VkShaderStageFlagBits(stage_bit(s->stage));
         st.module = module_of(s, s == key.vs ? int_kinds : nullptr, s == key.fs ? unwritten : 0);
         st.pName = "main";
-        if (s == key.vs && key.uw_x > 0) {  // NX_ULTRAWIDE: constant 0 of the patched vertex module
-            static VkSpecializationMapEntry entry{0, 0, sizeof(float)};
-            spec_info = {1, &entry, sizeof(float), &uw_x_value};
-            uw_x_value = key.uw_x;
+        if (s == key.vs && key.uw_x > 0) {  // NX_ULTRAWIDE: constants 0 (x scale) and 1 (edge pin threshold: 1e30 = never)
+            static VkSpecializationMapEntry entries[2] = {{0, 0, sizeof(float)}, {1, sizeof(float), sizeof(float)}};
+            B.uw_vs_data[0] = key.uw_x;
+            B.uw_vs_data[1] = key.uw_pin > 0 ? 0.999f : 1e30f;
+            spec_info = {2, entries, sizeof B.uw_vs_data, B.uw_vs_data};
             st.pSpecializationInfo = &spec_info;
+        }
+        if (s == key.fs && key.uw_fx > 0 && uw_fs_fragx(s)) {  // constant 0 of the patched fragment module
+            static VkSpecializationMapEntry entry{0, 0, sizeof(float)};
+            B.uw_fx_value = key.uw_fx;
+            B.spec_info_fs = {1, &entry, sizeof(float), &B.uw_fx_value};
+            st.pSpecializationInfo = &B.spec_info_fs;
         }
     }
 

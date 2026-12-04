@@ -1275,8 +1275,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 for (const ResolvedTexture& r : g_textures.resolved)
                     if (r.texture)
                         if (GpuImage* si = image_of(r.texture); si && si->uw) samples_wide = true;
-            if (!samples_wide) key.uw_x = 1.0f / uw_factor();
+            if (!samples_wide) {
+                key.uw_x = 1.0f / uw_factor();
+                if (count <= 6) key.uw_pin = 1.0f;  // a quad (fade, dimmer, backdrop): vertices at the screen's edge stay there
+            }
         }
+        if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         if (uw_on() && __builtin_expect(s_uw_trace.active, 0)) {  // NX_UW_TRACE=<first draw>:<count>: draws (wide = a widened target)
             if (g_stats.total >= s_uw_trace.from && g_stats.total < s_uw_trace.from + s_uw_trace.count) {
                 GpuImage* wi = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;

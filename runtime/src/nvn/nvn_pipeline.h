@@ -81,6 +81,8 @@ struct PipelineKey {
     uint32_t alpha_to_coverage = 0;  // BindMultisampleState (G7)
     uint32_t restart = 0;  // primitive restart for a strip or fan (SetPrimitiveRestart; nvn_draw.cpp)
     float uw_x = 0;  // NX_ULTRAWIDE: gl_Position.x scale of the vertex stage (0: none, the module has no constant)
+    float uw_pin = 0;  // NX_ULTRAWIDE: > 0 for a quad: vertices at the screen's edge stay there
+    float uw_fx = 0;  // NX_ULTRAWIDE: gl_FragCoord.x scale of the fragment stage (0: none)
 };
 VkPipeline graphics_pipeline(const PipelineKey& key, const ProgramLayout& layout, bool allow_async = true);
 bool pipeline_workers_busy();
