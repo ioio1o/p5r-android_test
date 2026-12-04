@@ -66,16 +66,36 @@ bool uw_widen_texture(Texture& t) {
     if (!uw_on() || t.target != 1 || t.width < 16 || t.height < 9) return false;
     double r = double(t.width) / double(t.height);
     if (std::fabs(r - k169) / k169 > 0.03) return false;
-    const bool packaged = (t.flags & 4) && !(t.flags & (1u | 8u));
+    // A packaged asset: block-compressed (BC1-BC7, ASTC) or mipmapped, with the 4 bit and neither display nor
+    // compressible. Uncompressed single-level 16:9 targets with the 4 bit (P5R's 0x44 R32F chain) are render targets too.
+    const bool block_compressed = (t.format >= 0x41 && t.format <= 0x50) || is_astc(t.format);
+    const bool packaged = (t.flags & 4) && !(t.flags & (1u | 8u)) && (block_compressed || t.levels > 1);
+    // NX_UW_KEEP=<f<flags hex>|<w>x<h>>[,...]: shapes left at 16:9 (a render target a camera that ignores the aspect patch
+    // draws into stretches when widened: the minimap).
+    static const std::string keep = [] { const char* e = std::getenv("NX_UW_KEEP"); return std::string(e ? e : ""); }();
+    bool keep_it = false;
+    if (!keep.empty()) {
+        size_t at = 0;
+        while (at < keep.size()) {
+            size_t end = keep.find(',', at);
+            if (end == std::string::npos) end = keep.size();
+            const std::string tok = keep.substr(at, end - at);
+            at = end + 1;
+            unsigned a = 0, b = 0;
+            if (tok.size() > 1 && tok[0] == 'f' && std::sscanf(tok.c_str() + 1, "%x", &a) == 1) keep_it |= t.flags == a;
+            else if (std::sscanf(tok.c_str(), "%ux%u", &a, &b) == 2) keep_it |= t.width == a && t.height == b;
+        }
+    }
     static std::mutex seen_lock;
     static std::map<std::string, int> seen;  // each distinct 16:9 shape once, for the study log
     char key[64];
     std::snprintf(key, sizeof key, "%ux%u f%x fmt%x", t.width, t.height, t.flags, t.format);
     {
         std::lock_guard lk(seen_lock);
-        if (seen[key]++ == 0) log("nvn: ultrawide: %s %s", packaged ? "keeping 16:9 (packaged asset)" : "widening", key);
+        if (seen[key]++ == 0)
+            log("nvn: ultrawide: %s %s", packaged ? "keeping 16:9 (packaged asset)" : keep_it ? "keeping 16:9 (NX_UW_KEEP)" : "widening", key);
     }
-    if (packaged) return false;
+    if (packaged || keep_it) return false;
     t.width = uw_widen(t.width);
     t.uw = true;
     return true;
