@@ -14,6 +14,7 @@
 
 #include "nvn_draw_state.h"
 #include "nvn_pipeline.h"
+#include "nvn_ultrawide.h"
 #include "nvn_vk.h"
 
 namespace nx::nvn {
@@ -138,6 +139,15 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     };
     if (src->hud) hud_rect(info.src);
     if (dst->hud) hud_rect(info.dst);
+    // NX_ULTRAWIDE: the guest's rectangles are in its 16:9 pixels; on a widened image they span the widened width (the
+    // frame's copy into the window texture was left at 1920 of 2400 columns: a black band on the right).
+    auto uw_rect = [](int32_t* r, const GpuImage& img) {
+        int32_t x = r[0], w = r[3];
+        uw_span(x, w, img.width);
+        r[0] = x, r[3] = w;
+    };
+    if (src->uw) uw_rect(info.src, *src);
+    if (dst->uw) uw_rect(info.dst, *dst);
     auto low_3d_rect = [](int32_t* r) {
         int32_t x0 = (r[0] * 3) / 4;
         int32_t y0 = (r[1] * 3) / 4;
