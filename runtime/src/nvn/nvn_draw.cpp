@@ -666,6 +666,10 @@ static bool s_prim_restart_on = true;
 static bool s_uw_cam_patch = true;
 static bool s_uw_ui_learn = false;
 static UwTraceConfig s_uw_trace;
+// NX_UW_UILOG=1: the UI pass's draws are logged ("uilog ...") for a few frames each time a fullscreen untextured quad (a
+// fade, a transition backdrop) shows up in it, at most 8 times, 300 frames apart; no key to press, no timing to hit.
+static uint64_t s_uilog_start = 0, s_uilog_until = 0, s_uilog_next = 0;
+static int s_uilog_bursts = 0;
 static int s_exp3d = 0;
 static SnapFsConfig s_snap_fs;
 static int s_snap_fs_count = 0;
@@ -1277,6 +1281,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             uw_ui_target = ui_img && ui_img->ui_final;
         }
         const bool ui_pick = !s_uw_cam_patch || uw_ui_target || (s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : !g_state.depth.depth_test);
+        bool uw_fq = false, uw_sw = false, uw_bb_ok = false;
+        float uw_bb[4] = {0, 0, 0, 0};
         if (g_uw_wide && (uw_vs_scaled(vs) || uw_ui_target) && ui_pick) {
             // A short draw (a triangle or a quad) that samples a widened render target is a screen-space pass (post
             // chain, composite): it already covers the widened target.
@@ -1326,16 +1332,43 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             const bool full_720 = min_x <= 2.0f && max_x >= 1278.0f && min_y <= 2.0f && max_y >= 718.0f;
                             const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f;
                             full_quad = full_1080 || full_720 || full_ndc;
+                            uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
                     }
                 }
             }
+            uw_fq = full_quad, uw_sw = samples_wide;
             if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
                 // (no edge pinning: a squeezed quad stays inside the centred frame; fullscreen fades are left alone above)
             }
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
+        static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
+        if (__builtin_expect(s_uilog_on, 0) && uw_ui_target) {
+            const uint64_t fr = g_frame.load();
+            if (uw_fq && fr >= s_uilog_next && s_uilog_bursts < 8) {
+                s_uilog_start = fr, s_uilog_until = fr + 4, s_uilog_next = fr + 300, s_uilog_bursts++;
+                log("uilog: burst %d at frame %llu (a fullscreen untextured quad in the UI pass)", s_uilog_bursts, (unsigned long long)fr);
+            }
+            if (fr >= s_uilog_start && fr < s_uilog_until) {
+                std::string smp;
+                for (const ResolvedTexture& r : g_textures.resolved) {
+                    GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
+                    const Texture* st = r.texture ? get<Texture>(r.texture) : nullptr;
+                    char bb[56];
+                    std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x)", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0);
+                    smp += bb;
+                }
+                log("uilog f%llu d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s",
+                    (unsigned long long)fr, (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
+                    indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1], g_state.depth.depth_test, g_state.depth.depth_write,
+                    g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, uw_sw ? 1 : 0, g_state.viewport[0],
+                    g_state.viewport[1], g_state.viewport[2], g_state.viewport[3], g_state.has_scissor ? g_state.scissor[0] : -1,
+                    g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], uw_bb_ok ? double(uw_bb[0]) : 0.0,
+                    uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str());
+            }
+        }
         if (uw_on() && __builtin_expect(s_uw_trace.active, 0)) {  // NX_UW_TRACE=<first draw>:<count>: draws (wide = a widened target)
             if (g_stats.total >= s_uw_trace.from && g_stats.total < s_uw_trace.from + s_uw_trace.count) {
                 GpuImage* wi = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
