@@ -1325,12 +1325,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // left 0.8 x 0.8 of the width (black 1536 px, the world's blue around it). It is drawn unsqueezed.
             // NX_UW_NOSQUEEZE_VS = list of vertex-shader hashes (a prefix is enough); set empty to turn this off.
             static const std::string s_nosq = std::getenv("NX_UW_NOSQUEEZE_VS") ? std::getenv("NX_UW_NOSQUEEZE_VS") : "f351f3a74c82621b";
-            if (!samples_wide && uw_ui_target && !s_nosq.empty() && g_state.depth.depth_test) {
+            bool uw_widen_mesh = false;
+            if (uw_ui_target && !s_nosq.empty() && g_state.depth.depth_test) {
                 size_t from = 0;
                 while (from < s_nosq.size()) {
                     size_t to = s_nosq.find(',', from);
                     if (to == std::string::npos) to = s_nosq.size();
-                    if (to > from && vs->hash.compare(0, to - from, s_nosq, from, to - from) == 0) samples_wide = true;
+                    if (to > from && vs->hash.compare(0, to - from, s_nosq, from, to - from) == 0) samples_wide = true, uw_widen_mesh = true;
                     from = to + 1;
                 }
             }
@@ -1391,6 +1392,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 key.uw_x = 1.0f / uw_factor();
                 // (no edge pinning: a squeezed quad stays inside the centred frame; fullscreen fades are left alone above)
             }
+            // uw21: the date card's mesh is projected by the game to the 16:9 centre of the widened target (its own matrix
+            // is built from a 2400x1080 target: x scaled by 0.8). It is a full-screen effect, so it is widened back to the
+            // whole target: the captured screen it carries then lands 1:1 and its black layer fills the sides.
+            if (uw_widen_mesh) key.uw_x = uw_factor();
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
