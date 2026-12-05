@@ -1351,9 +1351,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
-        if (__builtin_expect(s_uilog_on, 0) && uw_ui_target) {
+        // NX_UW_UILOG=1 also logs the draws into the other widened targets (the loading card is built in a 1800x810 one
+        // that the UI pass then composites), tagged with the target's size.
+        const GpuImage* uilog_tgt = nullptr;
+        if (__builtin_expect(s_uilog_on, 0) && g_uw_wide && t.color_count && t.colors[0]) uilog_tgt = image_of(t.colors[0]);
+        if (__builtin_expect(s_uilog_on, 0) && (uw_ui_target || (uilog_tgt && uilog_tgt->uw))) {
             const uint64_t fr = g_frame.load();
-            if (uw_fq && fr >= s_uilog_next && s_uilog_bursts < 12) {
+            if (uw_ui_target && uw_fq && fr >= s_uilog_next && s_uilog_bursts < 12) {
                 s_uilog_start = fr, s_uilog_until = fr + 4, s_uilog_next = fr + 300, s_uilog_bursts++;
                 log("uilog: burst %d at frame %llu (a fullscreen untextured quad in the UI pass)", s_uilog_bursts, (unsigned long long)fr);
             }
@@ -1392,8 +1396,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         vat += hb;
                     }
                 }
-                log("uilog f%llu d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
-                    (unsigned long long)fr, (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
+                char tg[40];
+                std::snprintf(tg, sizeof tg, "%ux%u%s", uilog_tgt ? uilog_tgt->width : 0, uilog_tgt ? uilog_tgt->height : 0, uw_ui_target ? "U" : "");
+                log("uilog f%llu t%s d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
+                    (unsigned long long)fr, tg, (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
                     indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1], g_state.depth.depth_test, g_state.depth.depth_write,
                     g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, uw_sw ? 1 : 0, g_state.viewport[0],
                     g_state.viewport[1], g_state.viewport[2], g_state.viewport[3], g_state.has_scissor ? g_state.scissor[0] : -1,
