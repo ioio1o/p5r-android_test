@@ -72,7 +72,9 @@ bool uw_widen_texture(Texture& t) {
     const bool packaged = (t.flags & 4) && !(t.flags & (1u | 8u)) && (block_compressed || t.levels > 1);
     // NX_UW_KEEP=<f<flags hex>|<w>x<h>>[,...]: shapes left at 16:9 (a render target a camera that ignores the aspect patch
     // draws into stretches when widened: the minimap).
-    static const std::string keep = [] { const char* e = std::getenv("NX_UW_KEEP"); return std::string(e ? e : ""); }();
+    // Default f4c: P5R's movie frames (1920x1080 R8 and 960x540 RG8 planes, flags 0x4c) are written by the decoder at their own
+    // size; widened, the opening movie shows green. NX_UW_KEEP= (empty) keeps nothing.
+    static const std::string keep = [] { const char* e = std::getenv("NX_UW_KEEP"); return std::string(e ? e : "f4c"); }();
     bool keep_it = false;
     if (!keep.empty()) {
         size_t at = 0;
