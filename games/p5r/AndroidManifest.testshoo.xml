@@ -66,10 +66,5 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
             <meta-data android:name="android.app.lib_name" android:value="p5r" />
         </activity>
-            <provider
-            android:name="io.github.p5rrecomp.LogProvider"
-            android:authorities="io.github.p5rrecomp.testshoo.logprovider"
-            android:exported="false"
-            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -7,14 +7,9 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.ShortcutInfo;
-import android.content.pm.ShortcutManager;
 import android.database.Cursor;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -53,7 +48,6 @@ import java.util.Map;
  *               the game lacks it; or en-US, es, fr, de, it, ja, ko, zh-Hans, zh-Hant). The voices are the game's own
  *               option.
  *   resolution  360p, 480p, 720p (NX_HANDHELD=1; default 720p) or 1080p (NX_HANDHELD=0)
- *   fullscreen  stretch off (default) or on (NX_STRETCH=1)
  *   interface   at 720p (NX_HUD_1080=0, default: faster) or, in 720p, drawn at 1080p (NX_HUD_1080=1: sharper text)
  *   graphics    low (default), medium or high: textures one mip smaller (NX_LOD_BIAS=1), half a mip, or the game's
  *               own. (A lower render resolution needs the engine's target sizes: games/p5r/PROGRESO.md.)
@@ -67,8 +61,6 @@ import java.util.Map;
  * them and translates the game's shaders once, and every start reads the game from that file as it is (the runtime's
  * game_image.cpp, through NX_GAME_FD / NX_GAME_NAME / NX_KEYS). Nothing of the game is copied but its shaders. A data
  * folder made on a PC (exefs/ or analysis/, extract/romfs, spirv/) still works when no file was picked.
- * The icon: a home screen shortcut with a picture of the player's own (Android lets an app pin shortcuts, not change
- * its own icon).
  * Other lines of config.txt are kept as they were. The launcher itself speaks the device's language (Lang.java:
  * Spanish, English, French, German, Italian, Portuguese, Japanese, Korean, Chinese; English otherwise).
  */
@@ -95,9 +87,7 @@ public class Launcher extends Activity {
     final Map<String, String> config = new LinkedHashMap<>();
     TextView status;
     Button play;
-    Button versionLogButton;
-    boolean versionLog;
-    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PICK_ICON = 5, PREPARE = 6, PICK_CPK = 7, PICK_DRIVER = 8;
+    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_CPK = 7, PICK_DRIVER = 8;
 
     String t(String spanish, String english) { return Lang.t(spanish, english); }
 
@@ -244,38 +234,6 @@ public class Launcher extends Activity {
         }
     }
 
-    // A home screen shortcut with the player's picture (cropped to a square; an adaptive icon, so the home screen gives
-    // it its own shape).
-    void onIconPicked(Uri uri) {
-        try {
-            Bitmap src;
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                src = BitmapFactory.decodeStream(in);
-            }
-            if (src == null) throw new IllegalArgumentException("not a picture");
-            int side = Math.min(src.getWidth(), src.getHeight());
-            Bitmap square = Bitmap.createBitmap(src, (src.getWidth() - side) / 2, (src.getHeight() - side) / 2, side, side);
-            Bitmap icon = Bitmap.createScaledBitmap(square, 432, 432, true);
-            ShortcutManager sm = getSystemService(ShortcutManager.class);
-            if (sm == null || !sm.isRequestPinShortcutSupported()) {
-                tell(t("Icono", "Icon"), t("Tu pantalla de inicio no admite accesos directos.",
-                        "Your home screen does not support shortcuts."));
-                return;
-            }
-            Intent launch = new Intent(this, Launcher.class).setAction(Intent.ACTION_MAIN);
-            ShortcutInfo info = new ShortcutInfo.Builder(this, "picture_" + System.currentTimeMillis())
-                    .setShortLabel("P5R").setLongLabel("Persona 5 Royal").setIcon(Icon.createWithAdaptiveBitmap(icon))
-                    .setIntent(launch).build();
-            sm.requestPinShortcut(info, null);
-            tell(t("Icono", "Icon"), t("Acepta el aviso para poner el acceso directo con tu imagen en la pantalla de inicio. "
-                            + "El icono del cajón de apps no cambia: Android no deja que una app cambie el suyo.",
-                    "Accept the prompt to put the shortcut with your picture on the home screen. The icon in the app "
-                            + "drawer stays: Android does not let an app change its own."));
-        } catch (Exception e) {
-            tell(t("Icono", "Icon"), t("No se pudo usar esa imagen.", "That picture could not be used."));
-        }
-    }
-
     // The recompiled build reads analysis/main.bin, the native one (the game's own code) exefs/main.
     boolean hasData() {
         return new File(dataDir(), "exefs/main").canRead() || new File(dataDir(), "analysis/main.bin").canRead();
@@ -325,10 +283,6 @@ public class Launcher extends Activity {
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"}, 2));
-        options.add(new Option("NX_STRETCH", "Pantalla completa (estirar)", "Fullscreen (stretch)",
-                new String[] {"0", "1"},
-                new String[] {"Desactivada", "Activada"},
-                new String[] {"Off", "On"}, 0));
         options.add(new Option("NX_P5R_ASPECT_20_9", "Relación de aspecto nativa (20:9)",
                 "Native aspect ratio (20:9)", new String[] {"0", "1"},
                 new String[] {"Desactivada", "Activada"},
@@ -402,18 +356,36 @@ public class Launcher extends Activity {
         int pad = dp(24);
         root.setPadding(pad, pad, pad, pad);
 
+        // Header: the title and the game status on the left, the play button on the right (as wide as the buttons of
+        // the option rows below, so it lines up with them).
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, dp(10));
+        LinearLayout headerText = new LinearLayout(this);
+        headerText.setOrientation(LinearLayout.VERTICAL);
+
         TextView title = new TextView(this);
         title.setText("PERSONA 5 ROYAL");
         title.setTextColor(Color.rgb(230, 0, 18));
         title.setTextSize(30);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
+        headerText.addView(title);
 
         status = new TextView(this);
         status.setTextColor(Color.rgb(220, 220, 220));
         status.setTextSize(14);
-        status.setPadding(0, dp(6), 0, dp(14));
-        root.addView(status);
+        status.setPadding(0, dp(6), dp(12), 0);
+        headerText.addView(status);
+        header.addView(headerText, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+
+        play = new Button(this);
+        play.setTextSize(16);
+        play.setAllCaps(false);
+        play.setBackgroundColor(Color.rgb(230, 0, 18));
+        play.setTextColor(Color.WHITE);
+        header.addView(play, new LinearLayout.LayoutParams(dp(180), dp(52)));
+        root.addView(header);
 
         addRow(root, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
                 new View.OnClickListener() {
@@ -426,12 +398,6 @@ public class Launcher extends Activity {
             @Override
             public void onClick(View v) {
                 pick(PICK_KEYS, "*/*", true);
-            }
-        });
-        addRow(root, t("Icono", "Icon"), t("Elegir imagen", "Choose a picture"), new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_ICON, "image/*", false);
             }
         });
 
@@ -461,31 +427,6 @@ public class Launcher extends Activity {
             value.setTag(o);
             root.addView(row);
         }
-
-        LinearLayout versionRow = new LinearLayout(this);
-        versionRow.setOrientation(LinearLayout.HORIZONTAL);
-        versionRow.setGravity(Gravity.CENTER_VERTICAL);
-        versionRow.setPadding(0, dp(4), 0, dp(4));
-        TextView versionName = new TextView(this);
-        versionName.setText(t("Diagnóstico de versión", "Game version diagnostics"));
-        versionName.setTextColor(Color.WHITE);
-        versionName.setTextSize(17);
-        versionRow.addView(versionName, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        versionLogButton = new Button(this);
-        versionLogButton.setAllCaps(false);
-        versionLogButton.setMinWidth(dp(180));
-        versionRow.addView(versionLogButton);
-        versionLogButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                versionLog = !versionLog;
-                versionLogButton.setText(versionLog
-                        ? t("Activado", "On") : t("Desactivado", "Off"));
-                save();
-            }
-        });
-        root.addView(versionRow);
 
         LinearLayout edit = new LinearLayout(this);
         edit.setOrientation(LinearLayout.HORIZONTAL);
@@ -617,37 +558,6 @@ public class Launcher extends Activity {
         root.addView(drvRow);
         showDriver();
 
-        // Debug logs export
-        LinearLayout logsRow = new LinearLayout(this);
-        logsRow.setOrientation(LinearLayout.HORIZONTAL);
-        logsRow.setGravity(Gravity.CENTER_VERTICAL);
-        logsRow.setPadding(0, dp(4), 0, dp(4));
-        TextView logsName = new TextView(this);
-        logsName.setText(t("Registros de depuración", "Debug logs"));
-        logsName.setTextColor(Color.WHITE);
-        logsName.setTextSize(17);
-        logsRow.addView(logsName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button logsButton = new Button(this);
-        logsButton.setAllCaps(false);
-        logsButton.setMinWidth(dp(180));
-        logsButton.setText(t("Exportar registros", "Export logs"));
-        logsRow.addView(logsButton);
-        logsButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                exportLogs();
-            }
-        });
-        root.addView(logsRow);
-
-        play = new Button(this);
-        play.setTextSize(20);
-        play.setAllCaps(false);
-        play.setBackgroundColor(Color.rgb(230, 0, 18));
-        play.setTextColor(Color.WHITE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(64));
-        lp.topMargin = dp(18);
-        root.addView(play, lp);
         play.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -687,9 +597,6 @@ public class Launcher extends Activity {
 
     void refresh() {
         load();
-        versionLog = "1".equals(config.get("version_log"));
-        if (versionLogButton != null) versionLogButton.setText(versionLog
-                ? t("Activado", "On") : t("Desactivado", "Off"));
         for (Option o : options) {
             String v = config.get(o.key);
             if ("RESOLUTION".equals(o.key) && v == null) {
@@ -813,10 +720,6 @@ public class Launcher extends Activity {
             refresh();
             return;
         }
-        if (request == PICK_ICON) {
-            onIconPicked(data.getData());
-            return;
-        }
         if (request == PICK_DRIVER) {
             importDriver(data.getData());
             return;
@@ -937,7 +840,6 @@ public class Launcher extends Activity {
         final String preset = config.get("GRAPHICS");
         if ("low".equals(preset)) config.put("NX_LOD_BIAS", "1");
         else if ("medium".equals(preset)) config.put("NX_LOD_BIAS", "0.5");
-        config.put("version_log", versionLog ? "1" : "0");
         writeConfig(new File(dataDir(), "config.txt"), config);
     }
 
@@ -1053,66 +955,6 @@ public class Launcher extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, t("Error al importar CPK: " + e.getMessage(),
                     "Error importing CPK: " + e.getMessage()), Toast.LENGTH_LONG).show();
-        }
-    }
-
-    void exportLogs() {
-        try {
-            File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            if (!dl.exists()) dl.mkdirs();
-            File out = new File(dl, "p5r-log.txt");
-            StringBuilder sb = new StringBuilder();
-            sb.append("=== Persona 5 Royal Recomp Log Export ===\n");
-            sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
-            sb.append("Android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
-            sb.append("Date: ").append(new java.util.Date().toString()).append("\n\n");
-
-            try {
-                Process p = Runtime.getRuntime().exec(new String[] {"logcat", "-d", "-t", "500"});
-                try (BufferedReader br = new BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line).append("\n");
-                }
-            } catch (Exception e) {
-                sb.append("logcat capture error: ").append(e.getMessage()).append("\n");
-            }
-
-            File nxLog = new File(dataDir(), "nx.log");
-            if (nxLog.exists()) {
-                sb.append("\n=== nx.log ===\n");
-                try (BufferedReader br = new BufferedReader(new FileReader(nxLog))) {
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line).append("\n");
-                }
-            }
-
-            File nxLogPrev = new File(dataDir(), "nx.log.prev");
-            if (nxLogPrev.exists()) {
-                sb.append("\n=== nx.log.prev ===\n");
-                try (BufferedReader br = new BufferedReader(new FileReader(nxLogPrev))) {
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line).append("\n");
-                }
-            }
-
-            try (FileWriter fw = new FileWriter(out)) {
-                fw.write(sb.toString());
-            }
-
-            Toast.makeText(this, t("Registros exportados a Download/p5r-log.txt",
-                    "Logs exported to Download/p5r-log.txt"), Toast.LENGTH_SHORT).show();
-
-            Uri logUri = Uri.parse("content://" + getPackageName() + ".logprovider" + out.getAbsolutePath());
-            Intent share = new Intent(Intent.ACTION_SEND);
-            share.setType("text/plain");
-            share.putExtra(Intent.EXTRA_STREAM, logUri);
-            share.putExtra(Intent.EXTRA_SUBJECT, "Persona 5 Royal Debug Log");
-            share.setClipData(android.content.ClipData.newRawUri("Log", logUri));
-            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(share, t("Compartir archivo de registros", "Share log file")));
-        } catch (Exception e) {
-            Toast.makeText(this, t("Error al exportar registros: " + e.getMessage(),
-                    "Error exporting logs: " + e.getMessage()), Toast.LENGTH_LONG).show();
         }
     }
 
