@@ -688,6 +688,16 @@ static void uilog_flush(uint64_t frame_done) {
     }
     s_uilog_lines.clear(), s_uilog_sig = 0, s_uilog_big = 0, s_uilog_off = 0;
 }
+// uw24: the real world's minimap, moved to the right edge of the widened screen (NX_UW_MM=0 turns it off).
+// The minimap is a group of draws of the UI pass, all with their positions in the guest's 1920x1080 pixels: a dark circle,
+// depth masks (432-vertex fans centred on the circle), the map (a 1024x1024 quad), its icons. They are told apart from the
+// rest of the UI by where their first vertex lies (the box s_mm_x0.. below) while the map quad was drawn (it is the only
+// 1024x1024 quad there); the frame before decides, so a frame never has half of the group moved. They are drawn with the
+// viewport moved right by the width of the black side bars less a margin (NX_UW_MM_MARGIN, default 24 px; or
+// NX_UW_MM_SHIFT=<px>). NX_UW_MMLOG=1 logs the draws inside the box ("mm ...") for 2 frames in 90, at most 400 lines.
+static uint64_t s_mm_frame = ~0ull;
+static bool s_mm_cur = false, s_mm_prev = false;
+static int s_mm_logged = 0;
 static int s_exp3d = 0;
 static SnapFsConfig s_snap_fs;
 static int s_snap_fs_count = 0;
@@ -1237,6 +1247,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     }
 
     const bool tex_empty = g_textures.bindings.empty();
+    float uw_mm_dx = 0.0f;  // uw24: x shift (pixels) of this draw's viewport: the minimap
     if (!uw_on() && !live_flags()) {
         for (int i = 0; i < 4; i++) {
             const PipeMru& e = s_pipe_mru[i];
@@ -1392,6 +1403,66 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 }
             }
             uw_fq = full_quad, uw_sw = samples_wide;
+            static const bool s_mm_on = !(std::getenv("NX_UW_MM") && std::getenv("NX_UW_MM")[0] == '0');
+            static const bool s_mm_log = std::getenv("NX_UW_MMLOG") && std::getenv("NX_UW_MMLOG")[0] == '1';
+            if (uw_ui_target && s_mm_on && !full_quad && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                const uint64_t mfr = g_frame.load();
+                if (mfr != s_mm_frame) {
+                    if (s_mm_cur != s_mm_prev || s_mm_frame == ~0ull)
+                        if (s_mm_log) log("mm: minimap %s from frame %llu", s_mm_cur ? "shown" : "gone", (unsigned long long)mfr);
+                    s_mm_frame = mfr, s_mm_prev = s_mm_cur, s_mm_cur = false;
+                }
+                const VertexAttrib& mva = g_state.attribs[0];
+                const VkFormat mvf = vk_vertex_format(mva.format);
+                float mxy[2] = {0, 0};
+                bool mok = false;
+                if ((mvf == VK_FORMAT_R32G32_SFLOAT || mvf == VK_FORMAT_R32G32B32_SFLOAT || mvf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                    mva.stream < g_state.streams.size() && mva.stream < 16) {
+                    const Range& mvb = g_state.vertex_buffers[mva.stream];
+                    const uint8_t* mbs = mvb.address ? guest_bytes(mvb.address) : nullptr;
+                    uint32_t mv0 = 0;
+                    bool midx = true;
+                    if (indexed) {
+                        const uint8_t* mib = guest_bytes(c.a[0]);
+                        const uint32_t misz = index_size(c.mask);
+                        if (mib && misz && misz <= 4) std::memcpy(&mv0, mib, misz), mv0 = uint32_t(int32_t(mv0) + c.i[1]);
+                        else midx = false;
+                    } else {
+                        mv0 = uint32_t(c.i[0]);
+                    }
+                    const uint64_t moff = uint64_t(mv0) * g_state.streams[mva.stream].stride + mva.offset;
+                    if (midx && mbs && moff + 8 <= mvb.size) std::memcpy(mxy, mbs + moff, 8), mok = std::isfinite(mxy[0]) && std::isfinite(mxy[1]);
+                }
+                if (mok) {
+                    static constexpr float s_mm_x0 = 1340.0f, s_mm_x1 = 1925.0f, s_mm_y0 = 440.0f, s_mm_y1 = 905.0f;
+                    const bool inside = mxy[0] >= s_mm_x0 && mxy[0] <= s_mm_x1 && mxy[1] >= s_mm_y0 && mxy[1] <= s_mm_y1;
+                    if (inside && count == 4)
+                        for (const ResolvedTexture& r : g_textures.resolved)
+                            if (r.texture)
+                                if (GpuImage* si = image_of(r.texture); si && si->width == 1024 && si->height == 1024) s_mm_cur = true;
+                    if (inside && s_mm_prev) {
+                        static const char* const s_mm_shift_env = std::getenv("NX_UW_MM_SHIFT");
+                        static const float s_mm_margin = std::getenv("NX_UW_MM_MARGIN") ? float(std::atof(std::getenv("NX_UW_MM_MARGIN"))) : 24.0f;
+                        const float dx = s_mm_shift_env ? float(std::atof(s_mm_shift_env))
+                                                        : float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f - s_mm_margin;
+                        uw_mm_dx = dx;
+                    }
+                    if (s_mm_log && inside && s_mm_logged < 400 && (mfr % 90) < 2) {
+                        s_mm_logged++;
+                        std::string msmp;
+                        for (const ResolvedTexture& r : g_textures.resolved) {
+                            GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
+                            char bb[40];
+                            std::snprintf(bb, sizeof bb, " %ux%u", si ? si->width : 0, si ? si->height : 0);
+                            msmp += bb;
+                        }
+                        log("mm f%llu d%llu vs %s fs %s n %llu dt %d bl %d first %.1f %.1f dx %.0f smp%s", (unsigned long long)mfr,
+                            (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)count,
+                            g_state.depth.depth_test, g_state.color.blend_enable[0], double(mxy[0]), double(mxy[1]), double(uw_mm_dx),
+                            msmp.c_str());
+                    }
+                }
+            }
             if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
                 // (no edge pinning: a squeezed quad stays inside the centred frame; fullscreen fades are left alone above)
@@ -1600,6 +1671,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             uw_span(x, w, g_pass_extent.width);
             sc.offset.x = x, sc.extent.width = uint32_t(w);
         }
+    }
+    if (uw_mm_dx != 0.0f) {  // uw24: the minimap: the viewport (and its scissor) moved to the right
+        vp.x += uw_mm_dx;
+        if (g_state.has_scissor) sc.offset.x += int32_t(uw_mm_dx);
     }
     if (g_hud_target) {  // NX_HUD_1080: the guest's 1280x720 pixels, 3/2 (or 5/4) each
         const float k = hud_scale();
