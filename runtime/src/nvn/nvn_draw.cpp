@@ -668,8 +668,23 @@ static bool s_uw_ui_learn = false;
 static UwTraceConfig s_uw_trace;
 // NX_UW_UILOG=1: the UI pass's draws are logged ("uilog ...") for a few frames each time a fullscreen untextured quad (a
 // fade, a transition backdrop) shows up in it, at most 8 times, 300 frames apart; no key to press, no timing to hit.
-static uint64_t s_uilog_start = 0, s_uilog_until = 0, s_uilog_next = 0;
-static int s_uilog_bursts = 0;
+// uw17: NX_UW_UILOG=1 no longer waits for a fullscreen quad. Every draw into a widened target that is small (<= 200
+// vertices) or goes into the final UI target is formatted into a per-frame list; when a frame's list is *structurally*
+// different from the last one written (other shaders, targets, counts) and 20 frames passed, it is written as a
+// "snapshot". A new screen (the loading card, a menu) therefore always gets logged, whenever it shows up.
+static uint64_t s_uilog_frame = ~0ull, s_uilog_sig = 0, s_uilog_last_sig = 0, s_uilog_last_emit = 0, s_uilog_big = 0;
+static std::vector<std::string> s_uilog_lines;
+static int s_uilog_snaps = 0;
+static void uilog_flush(uint64_t frame_done) {
+    if (!s_uilog_lines.empty() && s_uilog_sig != s_uilog_last_sig && s_uilog_snaps < 150 &&
+        (s_uilog_snaps == 0 || frame_done >= s_uilog_last_emit + 20)) {
+        log("uilog: snapshot %d, frame %llu: %zu draws listed, %llu bigger draws into widened targets not listed", ++s_uilog_snaps,
+            (unsigned long long)frame_done, s_uilog_lines.size(), (unsigned long long)s_uilog_big);
+        for (const std::string& l : s_uilog_lines) log("%s", l.c_str());
+        s_uilog_last_sig = s_uilog_sig, s_uilog_last_emit = frame_done;
+    }
+    s_uilog_lines.clear(), s_uilog_sig = 0, s_uilog_big = 0;
+}
 static int s_exp3d = 0;
 static SnapFsConfig s_snap_fs;
 static int s_snap_fs_count = 0;
@@ -1297,8 +1312,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // sides. Found from the vertex data (as Chakeyy's p5r-android does). NX_UW_FULLQUAD=0 turns this off.
             bool full_quad = false;
             static const bool s_full_quad_on = !(std::getenv("NX_UW_FULLQUAD") && std::getenv("NX_UW_FULLQUAD")[0] == '0');
-            if (!samples_wide && s_full_quad_on && tex_empty && (count == 4 || count == 6) && !g_state.attribs.empty() &&
-                !g_state.streams.empty()) {
+            static const bool s_uilog_box = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
+            if (!samples_wide && s_full_quad_on && (tex_empty || s_uilog_box) && (count == 4 || count == 6) &&
+                !g_state.attribs.empty() && !g_state.streams.empty()) {
                 const VertexAttrib& va = g_state.attribs[0];
                 const VkFormat vf = vk_vertex_format(va.format);
                 if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
@@ -1337,7 +1353,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                                   min_x >= -2.0f && max_x <= 1282.0f && min_y >= -2.0f && max_y <= 722.0f;
                             const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f &&
                                                   min_x >= -1.01f && max_x <= 1.01f && min_y >= -1.01f && max_y <= 1.01f;
-                            full_quad = full_1080 || full_720 || full_ndc;
+                            full_quad = (full_1080 || full_720 || full_ndc) && tex_empty;  // (the box of a textured quad is only logged)
                             uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
                     }
@@ -1351,17 +1367,16 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
-        // NX_UW_UILOG=1 also logs the draws into the other widened targets (the loading card is built in a 1800x810 one
-        // that the UI pass then composites), tagged with the target's size.
-        const GpuImage* uilog_tgt = nullptr;
-        if (__builtin_expect(s_uilog_on, 0) && g_uw_wide && t.color_count && t.colors[0]) uilog_tgt = image_of(t.colors[0]);
-        if (__builtin_expect(s_uilog_on, 0) && (uw_ui_target || (uilog_tgt && uilog_tgt->uw))) {
+        if (__builtin_expect(s_uilog_on, 0) && g_uw_wide) {  // NX_UW_UILOG=1 (see s_uilog_* above)
             const uint64_t fr = g_frame.load();
-            if (uw_ui_target && uw_fq && fr >= s_uilog_next && s_uilog_bursts < 12) {
-                s_uilog_start = fr, s_uilog_until = fr + 4, s_uilog_next = fr + 300, s_uilog_bursts++;
-                log("uilog: burst %d at frame %llu (a fullscreen untextured quad in the UI pass)", s_uilog_bursts, (unsigned long long)fr);
+            if (fr != s_uilog_frame) {
+                if (s_uilog_frame != ~0ull) uilog_flush(s_uilog_frame);
+                s_uilog_frame = fr;
             }
-            if (fr >= s_uilog_start && fr < s_uilog_until) {
+            const GpuImage* li = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
+            const uint64_t ncount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+            if (li && li->uw && !uw_ui_target && ncount > 200) s_uilog_big++;
+            if (li && li->uw && (uw_ui_target || ncount <= 200)) {
                 std::string smp;
                 for (const ResolvedTexture& r : g_textures.resolved) {
                     GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
@@ -1396,15 +1411,20 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         vat += hb;
                     }
                 }
-                char tg[40];
-                std::snprintf(tg, sizeof tg, "%ux%u%s", uilog_tgt ? uilog_tgt->width : 0, uilog_tgt ? uilog_tgt->height : 0, uw_ui_target ? "U" : "");
-                log("uilog f%llu t%s d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
-                    (unsigned long long)fr, tg, (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
-                    indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1], g_state.depth.depth_test, g_state.depth.depth_write,
+                char sigk[160];
+                std::snprintf(sigk, sizeof sigk, "%ux%u%d %s %s %llu %d %d %d", li->width, li->height, uw_ui_target ? 1 : 0, vs->hash.c_str(),
+                              fs ? fs->hash.c_str() : "-", (unsigned long long)ncount, g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0);
+                for (const char* p = sigk; *p; p++) s_uilog_sig = (s_uilog_sig ^ uint8_t(*p)) * 1099511628211ull;
+                char ln[1400];
+                std::snprintf(ln, sizeof ln,
+                    "uilog f%llu t%ux%u%s d%llu vs %s fs %s %s n %llu dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
+                    (unsigned long long)fr, li->width, li->height, uw_ui_target ? "U" : "", (unsigned long long)g_stats.total, vs->hash.c_str(),
+                    fs ? fs->hash.c_str() : "-", indexed ? "idx" : "arr", (unsigned long long)ncount, g_state.depth.depth_test, g_state.depth.depth_write,
                     g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, uw_sw ? 1 : 0, g_state.viewport[0],
                     g_state.viewport[1], g_state.viewport[2], g_state.viewport[3], g_state.has_scissor ? g_state.scissor[0] : -1,
                     g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], uw_bb_ok ? double(uw_bb[0]) : 0.0,
                     uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str(), vat.c_str());
+                s_uilog_lines.emplace_back(ln);
             }
         }
         if (uw_on() && __builtin_expect(s_uw_trace.active, 0)) {  // NX_UW_TRACE=<first draw>:<count>: draws (wide = a widened target)

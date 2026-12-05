@@ -9,7 +9,12 @@
 // the regions do not overlap; overlapping ones are dropped (G10). NX_COPY_NO_SAME_IMAGE=1: all dropped, the old way.
 // P5R also fills textures from buffers and clears them outside passes (CopyBufferToTexture, ClearTexture, below).
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <set>
+#include <string>
+#include <nx/runtime.h>
 #include <cstring>
 
 #include "nvn_draw_state.h"
@@ -120,6 +125,14 @@ bool ranges_meet(int64_t a0, int64_t an, int64_t b0, int64_t bn) { return a0 < b
 
 uint64_t g_same_image = 0, g_same_overlap = 0;
 
+// NX_UW_UILOG=1: each distinct copy / texture clear that touches a widened image is logged once ("uilog copy|cleartex").
+bool uilog_once(const std::string& what) {
+    static const bool on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
+    static std::set<std::string> seen;
+    if (!on || seen.size() >= 400 || !seen.insert(what).second) return false;
+    return true;
+}
+
 }  // namespace
 
 void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
@@ -148,6 +161,13 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     };
     if (src->uw) uw_rect(info.src, *src);
     if (dst->uw) uw_rect(info.dst, *dst);
+    if (src->uw || dst->uw) {
+        char b[300];
+        std::snprintf(b, sizeof b, "src %ux%u%s%s rect %d %d %d %d -> dst %ux%u%s rect %d %d %d %d flags %x", src->width, src->height,
+                      src->uw ? "w" : "", src->ui_final ? "U" : "", info.src[0], info.src[1], info.src[3], info.src[4], dst->width,
+                      dst->height, dst->uw ? "w" : "", info.dst[0], info.dst[1], info.dst[3], info.dst[4], unsigned(info.flags));
+        if (uilog_once(b)) log("uilog copy f%llu %s", (unsigned long long)::nx::g_frame.load(), b);
+    }
     if (src->uw && dst->uw && !src->ui_final) {  // the frame's copy into the window texture: its source is where the UI is drawn
         const Texture* wt = get<Texture>(c.a[1]);
         if (wt && (wt->flags & 1)) {
@@ -281,6 +301,13 @@ void replay_clear_texture(VkCommandBuffer cb, const Cmd& c, const CmdList& list)
     if ((c.mask & 15) == 0) return;
     const int32_t* r = info.region;
     bool whole = r[0] <= 0 && r[1] <= 0 && r[0] + r[3] >= int32_t(lw) && r[1] + r[4] >= int32_t(lh);
+    if (img->uw) {
+        char b[300];
+        std::snprintf(b, sizeof b, "%ux%u%s level %u rect %d %d %d %d mask %x rgba %.3f %.3f %.3f %.3f whole %d", img->width, img->height,
+                      img->ui_final ? "U" : "", level, r[0], r[1], r[3], r[4], c.mask, double(c.f[0]), double(c.f[1]), double(c.f[2]),
+                      double(c.f[3]), whole ? 1 : 0);
+        if (uilog_once(std::string("clear ") + b)) log("uilog cleartex f%llu %s", (unsigned long long)::nx::g_frame.load(), b);
+    }
     static int logged = 0;
     if (img->aspect != VK_IMAGE_ASPECT_COLOR_BIT || compressed(img->format)) {
         if (logged++ < 10)
