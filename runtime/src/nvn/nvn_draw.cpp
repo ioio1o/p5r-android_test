@@ -1437,6 +1437,21 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], uw_bb_ok ? double(uw_bb[0]) : 0.0,
                     uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str(), vat.c_str());
                 s_uilog_lines.emplace_back(ln);
+                // uw19: the loading card's black may be one quad drawn once into the world buffer, in a frame the snapshots
+                // skip. Every distinct untextured (or wide) draw into a widened target is therefore also written the first
+                // time it is seen, whatever the frame ("uilog once"), up to 700 lines.
+                {
+                    static std::set<std::string> s_once;
+                    const bool wide_box = uw_bb_ok && (uw_bb[2] - uw_bb[0]) > 600.0f;
+                    if ((smp.empty() || wide_box) && s_once.size() < 700) {
+                        char ok[220];
+                        std::snprintf(ok, sizeof ok, "%ux%u%d %s %s %llu %d %d %d %d %d %d %d %d %d %d", li->width, li->height, uw_ui_target ? 1 : 0,
+                                      vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)ncount, g_state.depth.depth_test,
+                                      g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, int(uw_bb[0] / 16), int(uw_bb[1] / 16),
+                                      int(uw_bb[2] / 16), int(uw_bb[3] / 16), g_state.viewport[2], g_state.viewport[3]);
+                        if (s_once.insert(ok).second) log("uilog once%s", ln + 5);
+                    }
+                }
             }
         }
         if (uw_on() && __builtin_expect(s_uw_trace.active, 0)) {  // NX_UW_TRACE=<first draw>:<count>: draws (wide = a widened target)
