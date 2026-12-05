@@ -1307,6 +1307,18 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 for (const ResolvedTexture& r : g_textures.resolved)
                     if (r.texture)
                         if (GpuImage* si = image_of(r.texture); si && si->uw) samples_wide = true;
+            // A draw of any size into the UI target that samples a widened image of the UI target's own size is the game
+            // drawing the screen onto itself (the date card's captured-screen mesh: 1980 vertices over the whole screen).
+            // The image already holds the squeezed UI at 2400 wide; squeezing the mesh too shrank it a second time
+            // (0.8 x 0.8 = 1536 of 2400 columns: black centre, the world's blue around it). It spans the widened target
+            // like the composite does. NX_UW_REDRAW=0 turns this off.
+            static const bool s_uw_redraw_on = !(std::getenv("NX_UW_REDRAW") && std::getenv("NX_UW_REDRAW")[0] == '0');
+            if (!samples_wide && s_uw_redraw_on && uw_ui_target && t.color_count && t.colors[0])
+                if (const GpuImage* ti = image_of(t.colors[0]))
+                    for (const ResolvedTexture& r : g_textures.resolved)
+                        if (r.texture)
+                            if (GpuImage* si = image_of(r.texture); si && si->uw && si->width == ti->width && si->height == ti->height)
+                                samples_wide = true;
             // A fullscreen untextured quad (fade, flash, dimmer, transition backdrop) is not squeezed: its vertices span the
             // guest's whole 16:9 screen, so unsqueezed they span the whole widened one and the world never shows at the
             // sides. Found from the vertex data (as Chakeyy's p5r-android does). NX_UW_FULLQUAD=0 turns this off.
