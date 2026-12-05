@@ -1319,6 +1319,21 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         if (r.texture)
                             if (GpuImage* si = image_of(r.texture); si && si->uw && si->width == ti->width && si->height == ti->height)
                                 samples_wide = true;
+            // The date card's warping mesh (vertex shader f351f3a74c82621b: 1980 vertices, depth-tested, 3D positions, one
+            // pass that samples the captured screen and one that draws the 8x8 black layer under it) is projected by the game
+            // with its own matrix, built from the (widened) target size, so it is already narrowed to fit; squeezing it again
+            // left 0.8 x 0.8 of the width (black 1536 px, the world's blue around it). It is drawn unsqueezed.
+            // NX_UW_NOSQUEEZE_VS = list of vertex-shader hashes (a prefix is enough); set empty to turn this off.
+            static const std::string s_nosq = std::getenv("NX_UW_NOSQUEEZE_VS") ? std::getenv("NX_UW_NOSQUEEZE_VS") : "f351f3a74c82621b";
+            if (!samples_wide && uw_ui_target && !s_nosq.empty() && g_state.depth.depth_test) {
+                size_t from = 0;
+                while (from < s_nosq.size()) {
+                    size_t to = s_nosq.find(',', from);
+                    if (to == std::string::npos) to = s_nosq.size();
+                    if (to > from && vs->hash.compare(0, to - from, s_nosq, from, to - from) == 0) samples_wide = true;
+                    from = to + 1;
+                }
+            }
             // A fullscreen untextured quad (fade, flash, dimmer, transition backdrop) is not squeezed: its vertices span the
             // guest's whole 16:9 screen, so unsqueezed they span the whole widened one and the world never shows at the
             // sides. Found from the vertex data (as Chakeyy's p5r-android does). NX_UW_FULLQUAD=0 turns this off.
