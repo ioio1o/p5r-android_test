@@ -41,6 +41,7 @@ struct GpuImage {
     bool hud = false;         // NX_HUD_1080: a 1280x720 render target made at 1920x1080 or 1600x900 (hud_1080_texture)
     bool shadow = false;      // NX_MALI_LOW_SHADOWS: 0.5x downscaled shadow depth map
     bool low_3d = false;      // NX_LOW_3D: 0.75x downscaled 3D render target (720x405)
+    bool ui_final = false;    // NX_ULTRAWIDE: the target the frame's copy into the window texture reads: the UI pass's
 };
 
 // NX_LOW_3D (nvn_image.cpp): 3D scene render targets (960x540) are created at 720x405 (0.75x)

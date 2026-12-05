@@ -1266,15 +1266,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (lt && lt->format == 0x25 && (lt->flags & 8)) uw_ui_vertex_shader(vs);
         }
         // NX_UW_UI=learn: only the vertex shaders learned above; default: every draw without depth test (screen-space UI).
-        // The whole UI pass is one centred 16:9 frame. P5R draws its UI into a 1280x720 compressible RGBA8 render target
-        // (the game's UI buffer; NX_HUD_1080 only changes its image size); every draw into it is UI, depth-tested or not
-        // (minimap, 3D busts, meters), so it is squeezed whatever the vertex shader's uniforms or the depth state.
+        // The whole UI pass is one centred 16:9 frame. The UI is drawn into the target the frame's copy into the window
+        // texture reads (GpuImage::ui_final, set in replay_copy); every draw into it is UI, depth-tested or not (minimap,
+        // 3D busts, meters), so it is squeezed whatever the vertex shader's uniforms or the depth state.
         // NX_UW_UITARGET=0 goes back to picking draws one by one.
         static const bool s_uw_ui_target_on = !(std::getenv("NX_UW_UITARGET") && std::getenv("NX_UW_UITARGET")[0] == '0');
         bool uw_ui_target = false;
         if (g_uw_wide && s_uw_ui_target_on && s_uw_cam_patch && t.color_count && t.colors[0]) {
-            const Texture* ut = get<Texture>(t.colors[0]);
-            uw_ui_target = ut && ut->target == 1 && ut->width == 1280 && ut->height == 720 && ut->format == 0x25 && (ut->flags & 8);
+            const GpuImage* ui_img = image_of(t.colors[0]);
+            uw_ui_target = ui_img && ui_img->ui_final;
         }
         const bool ui_pick = !s_uw_cam_patch || uw_ui_target || (s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : !g_state.depth.depth_test);
         if (g_uw_wide && (uw_vs_scaled(vs) || uw_ui_target) && ui_pick) {
@@ -1332,7 +1332,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
             if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
-                if (count <= 6) key.uw_pin = 1.0f;  // a quad (dimmer, backdrop): vertices at the screen's edge stay there
+                // (no edge pinning: a squeezed quad stays inside the centred frame; fullscreen fades are left alone above)
             }
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size

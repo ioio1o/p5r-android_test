@@ -148,6 +148,13 @@ void replay_copy(VkCommandBuffer cb, const Cmd& c, const CmdList& list) {
     };
     if (src->uw) uw_rect(info.src, *src);
     if (dst->uw) uw_rect(info.dst, *dst);
+    if (src->uw && dst->uw && !src->ui_final) {  // the frame's copy into the window texture: its source is where the UI is drawn
+        const Texture* wt = get<Texture>(c.a[1]);
+        if (wt && (wt->flags & 1)) {
+            src->ui_final = true;
+            log("nvn: ultrawide: UI target %ux%u (the frame's copy into the window texture reads it)", src->width, src->height);
+        }
+    }
     auto low_3d_rect = [](int32_t* r) {
         int32_t x0 = (r[0] * 3) / 4;
         int32_t y0 = (r[1] * 3) / 4;
