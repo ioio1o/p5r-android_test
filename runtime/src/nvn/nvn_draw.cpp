@@ -1328,9 +1328,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             min_y = std::min(min_y, xy[1]), max_y = std::max(max_y, xy[1]);
                         }
                         if (ok) {
-                            const bool full_1080 = min_x <= 2.0f && max_x >= 1918.0f && min_y <= 2.0f && max_y >= 1078.0f;
-                            const bool full_720 = min_x <= 2.0f && max_x >= 1278.0f && min_y <= 2.0f && max_y >= 718.0f;
-                            const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f;
+                            // A fade covers the screen exactly. A quad that reaches past it is a wipe panel (the room transition's
+                            // slanted black/blue panels: one panel's box spans the screen, its neighbour's runs off to the right):
+                            // all panels are squeezed together so the wipe keeps its shape inside the centred 16:9 frame.
+                            const bool full_1080 = min_x <= 2.0f && max_x >= 1918.0f && min_y <= 2.0f && max_y >= 1078.0f &&
+                                                   min_x >= -2.0f && max_x <= 1922.0f && min_y >= -2.0f && max_y <= 1082.0f;
+                            const bool full_720 = min_x <= 2.0f && max_x >= 1278.0f && min_y <= 2.0f && max_y >= 718.0f &&
+                                                  min_x >= -2.0f && max_x <= 1282.0f && min_y >= -2.0f && max_y <= 722.0f;
+                            const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f &&
+                                                  min_x >= -1.01f && max_x <= 1.01f && min_y >= -1.01f && max_y <= 1.01f;
                             full_quad = full_1080 || full_720 || full_ndc;
                             uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
