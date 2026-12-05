@@ -1297,8 +1297,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // sides. Found from the vertex data (as Chakeyy's p5r-android does). NX_UW_FULLQUAD=0 turns this off.
             bool full_quad = false;
             static const bool s_full_quad_on = !(std::getenv("NX_UW_FULLQUAD") && std::getenv("NX_UW_FULLQUAD")[0] == '0');
-            if (!samples_wide && s_full_quad_on && tex_empty && (count == 4 || count == 6) && !g_state.attribs.empty() &&
-                !g_state.streams.empty()) {
+            // NX_UW_FULLTEX=1: a *textured* quad that covers the whole guest screen (the loading card's black backdrop) is
+            // also left unsqueezed. NX_UW_UILOG=1 prints every quad's box so that can be checked.
+            static const bool s_fulltex_on = std::getenv("NX_UW_FULLTEX") && std::getenv("NX_UW_FULLTEX")[0] == '1';
+            static const bool s_uilog_box = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
+            if (!samples_wide && s_full_quad_on && (tex_empty || s_fulltex_on || s_uilog_box) && (count == 4 || count == 6) &&
+                !g_state.attribs.empty() && !g_state.streams.empty()) {
                 const VertexAttrib& va = g_state.attribs[0];
                 const VkFormat vf = vk_vertex_format(va.format);
                 if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
@@ -1337,7 +1341,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                                   min_x >= -2.0f && max_x <= 1282.0f && min_y >= -2.0f && max_y <= 722.0f;
                             const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f &&
                                                   min_x >= -1.01f && max_x <= 1.01f && min_y >= -1.01f && max_y <= 1.01f;
-                            full_quad = full_1080 || full_720 || full_ndc;
+                            full_quad = (full_1080 || full_720 || full_ndc) && (tex_empty || s_fulltex_on);
                             uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
                     }
