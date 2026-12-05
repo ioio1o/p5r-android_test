@@ -233,15 +233,31 @@ bool uw_is_ui_vertex_shader(const ShaderInfo* vs) {
     return g_ui_vs.count(vs) != 0;
 }
 
-// Fragment shaders whose gl_FragCoord.x is scaled by 1/k on a widened target (NX_UW_FRAGX=<hash,hash..>|0 replaces the list).
-// P5R 1.0.2's deferred decals (footstep ripples, character shadow blobs) rebuild the world position from the depth
-// buffer with gl_FragCoord over the game's own 16:9 size; on a widened target they land at 0.8 of their place.
+// Fragment shaders that read gl_FragCoord: on a widened target their x is scaled by 1/k (the guest computes screen
+// uvs, light tiles and depth lookups from a 16:9 pixel width). NX_UW_FRAGCOORD=0 turns it off. Same approach as Chakeyy's
+// p5r-android (public/fix-pass), which also handles reads through an access chain.
 bool uw_fs_fragx(const ShaderInfo* fs) {
-    static const std::string list = [] {
-        const char* e = std::getenv("NX_UW_FRAGX");
-        return std::string(e ? e : "40869c9ceff9e22a,608c8d3818e4b8ea");
-    }();
-    return fs && !fs->hash.empty() && list != "0" && list.find(fs->hash) != std::string::npos;
+    static const bool off = std::getenv("NX_UW_FRAGCOORD") && std::getenv("NX_UW_FRAGCOORD")[0] == '0';
+    if (off || !fs || fs->stage != ShaderStage::Fragment) return false;
+    static std::mutex lock;
+    static std::map<const ShaderInfo*, bool> cache;
+    {
+        std::lock_guard lk(lock);
+        if (auto it = cache.find(fs); it != cache.end()) return it->second;
+    }
+    bool uses = false;
+    const auto& in = fs->spirv;
+    for (size_t i = 5; i < in.size();) {
+        const uint32_t len = in[i] >> 16, op = in[i] & 0xffff;
+        if (!len || i + len > in.size() || op == 54) break;  // OpFunction: the annotations are behind us
+        if (op == 71 && len >= 4 && in[i + 2] == 11 && in[i + 3] == 15) {  // OpDecorate BuiltIn FragCoord
+            uses = true;
+            break;
+        }
+        i += len;
+    }
+    std::lock_guard lk(lock);
+    return cache[fs] = uses;
 }
 
 bool uw_vs_scaled(const ShaderInfo* vs) {
@@ -392,49 +408,90 @@ bool patch_x_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) 
 }
 
 bool patch_fragx_scale(const std::vector<uint32_t>& in, std::vector<uint32_t>& out) {
-    if (in.size() < 5) return false;
+    static const bool off = std::getenv("NX_UW_FRAGCOORD") && std::getenv("NX_UW_FRAGCOORD")[0] == '0';
+    if (off || in.size() < 5) return false;
+    constexpr uint32_t OpInBoundsAccessChain = 66, BuiltInFragCoord = 15, StorageInput = 1;
     struct Inst { size_t at; uint32_t op, len; };
     std::vector<Inst> insts;
+    insts.reserve(in.size() / 4);
     for (size_t i = 5; i < in.size();) {
         uint32_t len = in[i] >> 16;
         if (!len || i + len > in.size()) return false;
         insts.push_back({i, in[i] & 0xffff, len});
         i += len;
     }
-    uint32_t bound = in[3], f32 = 0, v4f = 0, var = 0;
+    uint32_t bound = in[3], f32 = 0, v4f = 0, fc_var = 0;
+    std::set<uint32_t> int_types, zero_consts, ptr_input_v4f;
     size_t first_function = in.size(), first_type = in.size();
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
         if (first_type == in.size() && !is_header_op(n.op)) first_type = n.at;
-        if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBuiltIn && w[3] == 15) var = w[1];  // FragCoord
+        if (n.op == OpDecorate && n.len >= 4 && w[2] == DecorationBuiltIn && w[3] == BuiltInFragCoord)
+            fc_var = w[1];
         else if (n.op == OpTypeFloat && n.len == 3 && w[2] == 32) f32 = w[1];
-        else if (n.op == OpTypeVector && n.len == 4 && w[2] == f32 && w[3] == 4) v4f = w[1];
-        else if (n.op == OpFunction && first_function == in.size()) first_function = n.at;
+        else if (n.op == OpTypeInt && n.len == 4 && w[2] == 32) int_types.insert(w[1]);
+        else if (n.op == OpTypeVector && n.len == 4 && f32 && w[2] == f32 && w[3] == 4) v4f = w[1];
+        else if (n.op == OpTypePointer && n.len == 4 && w[2] == StorageInput && v4f && w[3] == v4f)
+            ptr_input_v4f.insert(w[1]);
+        else if (n.op == OpConstant && n.len == 4 && int_types.count(w[1]) && w[3] == 0)
+            zero_consts.insert(w[2]);
+        else if (n.op == OpFunction && first_function == in.size())
+            first_function = n.at;
     }
-    if (!f32 || !v4f || !var || first_type == in.size() || first_function == in.size()) return false;
-    for (const Inst& n : insts)  // component access chains on FragCoord are not handled
-        if (n.op == OpAccessChain && n.len >= 4 && in[n.at + 3] == var) return false;
-    const uint32_t spec = bound++;
-    out.assign(in.begin(), in.begin() + 5);
-    int patched = 0;
+    if (!fc_var || !f32 || !v4f || first_type == in.size() || first_function == in.size()) return false;
+    bool var_ok = false;
     for (const Inst& n : insts) {
         const uint32_t* w = &in[n.at];
-        if (n.at == first_type) out.insert(out.end(), {(4u << 16) | OpDecorate, spec, DecorationSpecId, 0u});
-        if (n.at == first_function) out.insert(out.end(), {(4u << 16) | OpSpecConstant, f32, spec, 0x3f800000u});
-        if (n.op == OpLoad && n.len >= 4 && w[1] == v4f && w[3] == var) {
-            const uint32_t raw = bound++, x = bound++, m = bound++;
-            const size_t at = out.size();
+        if (n.op == OpVariable && n.len >= 4 && w[2] == fc_var && w[3] == StorageInput && ptr_input_v4f.count(w[1])) {
+            var_ok = true;
+            break;
+        }
+    }
+    if (!var_ok) return false;
+    uint32_t spec = bound++;
+    std::set<uint32_t> fc_x_ptrs;
+    int patched_loads = 0;
+    out.assign(in.begin(), in.begin() + 5);
+    out.reserve(in.size() + 64);
+    for (const Inst& n : insts) {
+        const uint32_t* w = &in[n.at];
+        if (n.at == first_type)
+            out.insert(out.end(), {(4u << 16) | OpDecorate, spec, DecorationSpecId, 0u});
+        if (n.at == first_function)
+            out.insert(out.end(), {(4u << 16) | OpSpecConstant, f32, spec, 0x3f800000u});
+        if ((n.op == OpAccessChain || n.op == OpInBoundsAccessChain) && n.len == 5 &&
+            w[3] == fc_var && zero_consts.count(w[4])) {
+            fc_x_ptrs.insert(w[2]);
             out.insert(out.end(), w, w + n.len);
-            out[at + 2] = raw;  // the load now yields `raw`; the original id is rebuilt with x scaled
+            continue;
+        }
+        if (n.op == OpLoad && n.len >= 4 && w[1] == v4f && w[3] == fc_var) {
+            const uint32_t res = w[2];
+            const uint32_t raw = bound++, x = bound++, m = bound++;
+            out.push_back(w[0]);
+            out.push_back(w[1]);
+            out.push_back(raw);
+            out.insert(out.end(), w + 3, w + n.len);
             out.insert(out.end(), {(5u << 16) | OpCompositeExtract, f32, x, raw, 0});
             out.insert(out.end(), {(5u << 16) | OpFMul, f32, m, x, spec});
-            out.insert(out.end(), {(6u << 16) | OpCompositeInsert, v4f, w[2], m, raw, 0});
-            patched++;
+            out.insert(out.end(), {(6u << 16) | OpCompositeInsert, v4f, res, m, raw, 0});
+            patched_loads++;
+            continue;
+        }
+        if (n.op == OpLoad && n.len >= 4 && w[1] == f32 && fc_x_ptrs.count(w[3])) {
+            const uint32_t res = w[2];
+            const uint32_t raw = bound++;
+            out.push_back(w[0]);
+            out.push_back(w[1]);
+            out.push_back(raw);
+            out.insert(out.end(), w + 3, w + n.len);
+            out.insert(out.end(), {(5u << 16) | OpFMul, f32, res, raw, spec});
+            patched_loads++;
             continue;
         }
         out.insert(out.end(), w, w + n.len);
     }
-    if (!patched) return false;
+    if (!patched_loads) return false;
     out[3] = bound;
     return true;
 }
