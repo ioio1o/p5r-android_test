@@ -350,6 +350,18 @@ void draw_clear(VkCommandBuffer cb, const Targets& t, const Cmd& c) {
     // cleared once (img->rendered == true), nothing ever writes to it again: skip redundant per-frame clears.
     if (img->rendered && (shadow_draw_skipped(t) || bloom_draw_skipped(t))) return;
 
+    if (color && img->uw) {  // NX_UW_UILOG=1: what widened targets are cleared to (the loading screen's blue?)
+        static const bool s_uilog = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
+        static const GpuImage* s_last_img = nullptr;
+        static float s_last[4] = {-1, -1, -1, -1};
+        static int s_lines = 0;
+        if (s_uilog && s_lines < 200 && (s_last_img != img || std::memcmp(s_last, c.f, 16) != 0)) {
+            s_last_img = img, std::memcpy(s_last, c.f, 16), s_lines++;
+            log("uilog clear %ux%u ui_final %d slot %u mask %x rgba %.3f %.3f %.3f %.3f scissor %d", img->width, img->height,
+                img->ui_final ? 1 : 0, unsigned(c.n), unsigned(c.mask), double(c.f[0]), double(c.f[1]), double(c.f[2]),
+                double(c.f[3]), replay::g_state.has_scissor ? 1 : 0);
+        }
+    }
     VkClearAttachment a{};
     if (color) {
         a.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, a.colorAttachment = c.n;

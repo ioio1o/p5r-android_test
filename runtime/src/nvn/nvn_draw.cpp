@@ -1353,7 +1353,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
         if (__builtin_expect(s_uilog_on, 0) && uw_ui_target) {
             const uint64_t fr = g_frame.load();
-            if (uw_fq && fr >= s_uilog_next && s_uilog_bursts < 8) {
+            if (uw_fq && fr >= s_uilog_next && s_uilog_bursts < 12) {
                 s_uilog_start = fr, s_uilog_until = fr + 4, s_uilog_next = fr + 300, s_uilog_bursts++;
                 log("uilog: burst %d at frame %llu (a fullscreen untextured quad in the UI pass)", s_uilog_bursts, (unsigned long long)fr);
             }
@@ -1366,13 +1366,39 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x)", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0);
                     smp += bb;
                 }
-                log("uilog f%llu d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s",
+                std::string vat;  // first vertex of each attribute (position, uv, colour): what the quad is made of
+                {
+                    const uint8_t* ib0 = indexed ? guest_bytes(c.a[0]) : nullptr;
+                    uint32_t v0 = 0;
+                    if (indexed) {
+                        const uint32_t isz0 = index_size(c.mask);
+                        if (ib0 && isz0 && isz0 <= 4) std::memcpy(&v0, ib0, isz0);
+                        v0 = uint32_t(int32_t(v0) + c.i[1]);
+                    } else {
+                        v0 = uint32_t(c.i[0]);
+                    }
+                    for (size_t ai = 0; ai < g_state.attribs.size() && ai < 4; ai++) {
+                        const VertexAttrib& va = g_state.attribs[ai];
+                        char hb[96];
+                        int hn = std::snprintf(hb, sizeof hb, " a%zu:f%x/s%u", ai, va.format, va.stream);
+                        if (va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint8_t* bs = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint64_t off = uint64_t(v0) * g_state.streams[va.stream].stride + va.offset;
+                            if (bs && off + 16 <= vb.size)
+                                for (int bi = 0; bi < 16 && hn > 0 && hn < int(sizeof hb) - 3; bi++)
+                                    hn += std::snprintf(hb + hn, sizeof hb - size_t(hn), "%s%02x", bi == 0 ? "=" : "", bs[off + size_t(bi)]);
+                        }
+                        vat += hb;
+                    }
+                }
+                log("uilog f%llu d%llu vs %s fs %s %s n %d dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
                     (unsigned long long)fr, (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-",
                     indexed ? "idx" : "arr", indexed ? c.i[0] : c.i[1], g_state.depth.depth_test, g_state.depth.depth_write,
                     g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, uw_sw ? 1 : 0, g_state.viewport[0],
                     g_state.viewport[1], g_state.viewport[2], g_state.viewport[3], g_state.has_scissor ? g_state.scissor[0] : -1,
                     g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], uw_bb_ok ? double(uw_bb[0]) : 0.0,
-                    uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str());
+                    uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str(), vat.c_str());
             }
         }
         if (uw_on() && __builtin_expect(s_uw_trace.active, 0)) {  // NX_UW_TRACE=<first draw>:<count>: draws (wide = a widened target)
