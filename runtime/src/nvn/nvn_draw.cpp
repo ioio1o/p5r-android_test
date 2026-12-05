@@ -674,16 +674,19 @@ static UwTraceConfig s_uw_trace;
 // "snapshot". A new screen (the loading card, a menu) therefore always gets logged, whenever it shows up.
 static uint64_t s_uilog_frame = ~0ull, s_uilog_sig = 0, s_uilog_last_sig = 0, s_uilog_last_emit = 0, s_uilog_big = 0;
 static std::vector<std::string> s_uilog_lines;
-static int s_uilog_snaps = 0;
+static int s_uilog_snaps = 0, s_uilog_burst = 0, s_uilog_off = 0;
 static void uilog_flush(uint64_t frame_done) {
-    if (!s_uilog_lines.empty() && s_uilog_sig != s_uilog_last_sig && s_uilog_snaps < 150 &&
-        (s_uilog_snaps == 0 || frame_done >= s_uilog_last_emit + 20)) {
+    // uw23 (minimap study): a changed screen is written for 3 frames in a row (animated parts move between them); draws
+    // into the other, not widened, render targets (the minimap's own) are listed too but do not count as a change.
+    const bool changed = s_uilog_sig != s_uilog_last_sig && (s_uilog_snaps == 0 || frame_done >= s_uilog_last_emit + 20);
+    if (!s_uilog_lines.empty() && s_uilog_snaps < 240 && (changed || s_uilog_burst > 0)) {
+        if (s_uilog_burst > 0) s_uilog_burst--; else s_uilog_burst = 2;
         log("uilog: snapshot %d, frame %llu: %zu draws listed, %llu bigger draws into widened targets not listed", ++s_uilog_snaps,
             (unsigned long long)frame_done, s_uilog_lines.size(), (unsigned long long)s_uilog_big);
         for (const std::string& l : s_uilog_lines) log("%s", l.c_str());
         s_uilog_last_sig = s_uilog_sig, s_uilog_last_emit = frame_done;
     }
-    s_uilog_lines.clear(), s_uilog_sig = 0, s_uilog_big = 0;
+    s_uilog_lines.clear(), s_uilog_sig = 0, s_uilog_big = 0, s_uilog_off = 0;
 }
 static int s_exp3d = 0;
 static SnapFsConfig s_snap_fs;
@@ -1341,7 +1344,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             bool full_quad = false;
             static const bool s_full_quad_on = !(std::getenv("NX_UW_FULLQUAD") && std::getenv("NX_UW_FULLQUAD")[0] == '0');
             static const bool s_uilog_box = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
-            if (!samples_wide && s_full_quad_on && (tex_empty || s_uilog_box) && (count == 4 || count == 6) &&
+            if (((!samples_wide && s_full_quad_on && (tex_empty || s_uilog_box) && (count == 4 || count == 6)) ||
+                 (s_uilog_box && count > 0 && count <= 96)) &&
                 !g_state.attribs.empty() && !g_state.streams.empty()) {
                 const VertexAttrib& va = g_state.attribs[0];
                 const VkFormat vf = vk_vertex_format(va.format);
@@ -1381,7 +1385,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                                   min_x >= -2.0f && max_x <= 1282.0f && min_y >= -2.0f && max_y <= 722.0f;
                             const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f &&
                                                   min_x >= -1.01f && max_x <= 1.01f && min_y >= -1.01f && max_y <= 1.01f;
-                            full_quad = (full_1080 || full_720 || full_ndc) && tex_empty;  // (the box of a textured quad is only logged)
+                            full_quad = (full_1080 || full_720 || full_ndc) && tex_empty && !samples_wide && s_full_quad_on && (count == 4 || count == 6);  // (the box of a textured quad is only logged)
                             uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
                     }
@@ -1408,13 +1412,16 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             const GpuImage* li = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
             const uint64_t ncount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
             if (li && li->uw && !uw_ui_target && ncount > 200) s_uilog_big++;
-            if (li && li->uw && (uw_ui_target || ncount <= 200)) {
+            const bool uilog_off = li && !li->uw && s_uilog_off < 500;  // uw23: the minimap's own render targets
+            if (uilog_off) s_uilog_off++;
+            if (li && ((li->uw && (uw_ui_target || ncount <= 200)) || uilog_off)) {
+                const Texture* ltx = get<Texture>(t.colors[0]);
                 std::string smp;
                 for (const ResolvedTexture& r : g_textures.resolved) {
                     GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
                     const Texture* st = r.texture ? get<Texture>(r.texture) : nullptr;
-                    char bb[56];
-                    std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x)", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0);
+                    char bb[80];
+                    std::snprintf(bb, sizeof bb, " %ux%u%s(f%x,fmt%x,id%llx)", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", st ? st->flags : 0, st ? st->format : 0, (unsigned long long)r.texture);
                     smp += bb;
                 }
                 std::string vat;  // first vertex of each attribute (position, uv, colour): what the quad is made of
@@ -1446,16 +1453,17 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 char sigk[160];
                 std::snprintf(sigk, sizeof sigk, "%ux%u%d %s %s %llu %d %d %d", li->width, li->height, uw_ui_target ? 1 : 0, vs->hash.c_str(),
                               fs ? fs->hash.c_str() : "-", (unsigned long long)ncount, g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0);
-                for (const char* p = sigk; *p; p++) s_uilog_sig = (s_uilog_sig ^ uint8_t(*p)) * 1099511628211ull;
+                if (!uilog_off)
+                    for (const char* p = sigk; *p; p++) s_uilog_sig = (s_uilog_sig ^ uint8_t(*p)) * 1099511628211ull;
                 char ln[1400];
                 std::snprintf(ln, sizeof ln,
-                    "uilog f%llu t%ux%u%s d%llu vs %s fs %s %s n %llu dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s",
+                    "uilog f%llu t%ux%u%s d%llu vs %s fs %s %s n %llu dt %d dw %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d bb %.1f %.1f %.1f %.1f smp%s va%s tid %llx tf%x tfmt%x",
                     (unsigned long long)fr, li->width, li->height, uw_ui_target ? "U" : "", (unsigned long long)g_stats.total, vs->hash.c_str(),
                     fs ? fs->hash.c_str() : "-", indexed ? "idx" : "arr", (unsigned long long)ncount, g_state.depth.depth_test, g_state.depth.depth_write,
                     g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0, uw_sw ? 1 : 0, g_state.viewport[0],
                     g_state.viewport[1], g_state.viewport[2], g_state.viewport[3], g_state.has_scissor ? g_state.scissor[0] : -1,
                     g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], uw_bb_ok ? double(uw_bb[0]) : 0.0,
-                    uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str(), vat.c_str());
+                    uw_bb_ok ? double(uw_bb[1]) : 0.0, uw_bb_ok ? double(uw_bb[2]) : 0.0, uw_bb_ok ? double(uw_bb[3]) : 0.0, smp.c_str(), vat.c_str(), (unsigned long long)t.colors[0], ltx ? ltx->flags : 0, ltx ? ltx->format : 0);
                 s_uilog_lines.emplace_back(ln);
                 // uw19: the loading card's black may be one quad drawn once into the world buffer, in a frame the snapshots
                 // skip. Every distinct untextured (or wide) draw into a widened target is therefore also written the first
@@ -1463,7 +1471,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 {
                     static std::set<std::string> s_once;
                     const bool wide_box = uw_bb_ok && (uw_bb[2] - uw_bb[0]) > 600.0f;
-                    if ((smp.empty() || wide_box) && s_once.size() < 700) {
+                    if ((smp.empty() || wide_box || uilog_off) && s_once.size() < 1800) {
                         char ok[220];
                         std::snprintf(ok, sizeof ok, "%ux%u%d %s %s %llu %d %d %d %d %d %d %d %d %d %d", li->width, li->height, uw_ui_target ? 1 : 0,
                                       vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)ncount, g_state.depth.depth_test,
