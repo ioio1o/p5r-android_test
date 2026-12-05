@@ -5,6 +5,7 @@
 // before any transfer.
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -1275,9 +1276,53 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 for (const ResolvedTexture& r : g_textures.resolved)
                     if (r.texture)
                         if (GpuImage* si = image_of(r.texture); si && si->uw) samples_wide = true;
-            if (!samples_wide) {
+            // A fullscreen untextured quad (fade, flash, dimmer, transition backdrop) is not squeezed: its vertices span the
+            // guest's whole 16:9 screen, so unsqueezed they span the whole widened one and the world never shows at the
+            // sides. Found from the vertex data (as Chakeyy's p5r-android does). NX_UW_FULLQUAD=0 turns this off.
+            bool full_quad = false;
+            static const bool s_full_quad_on = !(std::getenv("NX_UW_FULLQUAD") && std::getenv("NX_UW_FULLQUAD")[0] == '0');
+            if (!samples_wide && s_full_quad_on && tex_empty && (count == 4 || count == 6) && !g_state.attribs.empty() &&
+                !g_state.streams.empty()) {
+                const VertexAttrib& va = g_state.attribs[0];
+                const VkFormat vf = vk_vertex_format(va.format);
+                if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                    va.stream < g_state.streams.size() && va.stream < 16) {
+                    const Range& vb = g_state.vertex_buffers[va.stream];
+                    const uint32_t stride = g_state.streams[va.stream].stride;
+                    const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                    const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                    const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                    if (base && (!indexed || (ib && isz))) {
+                        float min_x = 1e30f, max_x = -1e30f, min_y = 1e30f, max_y = -1e30f;
+                        bool ok = true;
+                        for (uint64_t k = 0; k < count; k++) {
+                            uint32_t vi = 0;
+                            if (indexed) {
+                                std::memcpy(&vi, ib + k * isz, isz);
+                                vi = uint32_t(int32_t(vi) + c.i[1]);
+                            } else {
+                                vi = uint32_t(c.i[0] + int32_t(k));
+                            }
+                            const uint64_t off = uint64_t(vi) * stride + va.offset;
+                            if (off + 8 > vb.size) { ok = false; break; }
+                            float xy[2];
+                            std::memcpy(xy, base + off, 8);
+                            if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                            min_x = std::min(min_x, xy[0]), max_x = std::max(max_x, xy[0]);
+                            min_y = std::min(min_y, xy[1]), max_y = std::max(max_y, xy[1]);
+                        }
+                        if (ok) {
+                            const bool full_1080 = min_x <= 2.0f && max_x >= 1918.0f && min_y <= 2.0f && max_y >= 1078.0f;
+                            const bool full_720 = min_x <= 2.0f && max_x >= 1278.0f && min_y <= 2.0f && max_y >= 718.0f;
+                            const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f;
+                            full_quad = full_1080 || full_720 || full_ndc;
+                        }
+                    }
+                }
+            }
+            if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
-                if (count <= 6) key.uw_pin = 1.0f;  // a quad (fade, dimmer, backdrop): vertices at the screen's edge stay there
+                if (count <= 6) key.uw_pin = 1.0f;  // a quad (dimmer, backdrop): vertices at the screen's edge stay there
             }
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
