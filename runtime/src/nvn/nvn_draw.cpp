@@ -731,7 +731,7 @@ static HudGroup s_hud[HUD_N] = {
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
 static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0};
-static int s_hud_dump = 0, s_hud_dump_eps = 0, s_hud_dump_n = 0;  // NX_UW_HUD_LOG: draws of a frame where the card was not moved
+static int s_hud_dump = 0, s_hud_dump_eps = 0, s_hud_dump_n = 0, s_hud_dump_pal = 0;  // NX_UW_HUD_LOG: draws of a frame where the card was not moved
 struct HudCfg {
     bool on, log;
     float margin;
@@ -1452,6 +1452,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
             uw_fq = full_quad, uw_sw = samples_wide;
             const HudCfg& s_hc = hud_cfg();
+            if (s_hud_dump > 0 && uw_ui_target && s_hud_dump_n < 330 &&
+                !(!full_quad && !samples_wide && (vs->hash.compare(0, 8, "b507e7ed") == 0 || vs->hash.compare(0, 8, "6b3a35b4") == 0))) {
+                s_hud_dump_n++;
+                uint32_t tw = 0, th = 0;
+                for (const ResolvedTexture& r : g_textures.resolved)
+                    if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
+                log("hud dump other f%llu n %llu dt %d vs %.8s fq %d sw %d tex %ux%u", (unsigned long long)g_frame.load(), (unsigned long long)count,
+                    g_state.depth.depth_test, vs->hash.c_str(), int(full_quad), int(samples_wide), tw, th);
+            }
             if (uw_ui_target && s_hc.on && !full_quad && !samples_wide && !g_state.attribs.empty() && !g_state.streams.empty() &&
                 (vs->hash.compare(0, 8, "b507e7ed") == 0 || vs->hash.compare(0, 8, "6b3a35b4") == 0)) {
                 const uint64_t hfr = g_frame.load();
@@ -1470,6 +1479,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         s_hud_dump = 2, s_hud_dump_eps++, s_hud_dump_n = 0;
                         log("hud: card not moved in f%llu (minimap %d draws moved, card %d draws seen): next 2 frames are dumped", (unsigned long long)s_hud_frame,
                             s_hud_moved[HUD_MAP], s_hud[HUD_BANNER].acnt);
+                    }
+                    if (s_hc.log && s_hud_frame != ~0ull && s_hud_dump == 0 && s_hud_dump_pal < 1 && s_hud[HUD_MAP].acnt < s_hud[HUD_MAP].need &&
+                        s_hud[HUD_BANNER].acnt >= s_hud[HUD_BANNER].need && s_hud[HUD_QUEST].acnt >= s_hud[HUD_QUEST].need) {
+                        s_hud_dump = 2, s_hud_dump_pal++, s_hud_dump_n = 0;
+                        log("hud: no real-world minimap in f%llu: next 2 frames are dumped (all UI draws)", (unsigned long long)s_hud_frame);
                     }
                     for (int& m : s_hud_moved) m = 0;
                     for (HudGroup& g : s_hud) {
@@ -1555,7 +1569,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     break;
                                 }
                     }
-                if (s_hud_dump > 0 && s_hud_dump_n < 150 && hok && gx >= 500.0f) {
+                if (s_hud_dump > 0 && s_hud_dump_n < 330 && hok && gx >= 500.0f) {
                     s_hud_dump_n++;
                     uint32_t tw = 0, th = 0;
                     for (const ResolvedTexture& r : g_textures.resolved)
