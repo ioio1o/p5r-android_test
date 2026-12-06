@@ -688,16 +688,55 @@ static void uilog_flush(uint64_t frame_done) {
     }
     s_uilog_lines.clear(), s_uilog_sig = 0, s_uilog_big = 0, s_uilog_off = 0;
 }
-// uw24: the real world's minimap, moved to the right edge of the widened screen (NX_UW_MM=0 turns it off).
-// The minimap is a group of draws of the UI pass, all with their positions in the guest's 1920x1080 pixels: a dark circle,
-// depth masks (432-vertex fans centred on the circle), the map (a 1024x1024 quad), its icons. They are told apart from the
-// rest of the UI by where their first vertex lies (the box s_mm_x0.. below) while the map quad was drawn (it is the only
-// 1024x1024 quad there); the frame before decides, so a frame never has half of the group moved. They are drawn with the
-// viewport moved right by the width of the black side bars less a margin (NX_UW_MM_MARGIN, default 24 px; or
-// NX_UW_MM_SHIFT=<px>). NX_UW_MMLOG=1 logs the draws inside the box ("mm ...") for 2 frames in 90, at most 400 lines.
-static uint64_t s_mm_frame = ~0ull;
-static bool s_mm_cur = false, s_mm_prev = false;
-static int s_mm_logged = 0;
+// uw26: the real world's HUD anchored to the sides of the widened screen (replaces the uw24 minimap move). The UI is a
+// squeezed, centred 16:9 frame; the pieces on its left half are moved left and the pieces on its right half right by the
+// width of the black side bar (less a margin), so they sit at the screen's edges. Only moved, never scaled.
+// The pieces are groups of draws of the UI pass, their vertices in the guest's 1920x1080 pixels, drawn one group after the
+// other (button prompts, minimap, location card, calendar card, objective). A group is told by
+//   - its box: where the first vertex of its draws lies;
+//   - being present: a draw in the box sampled the group's own texture in the frame before (the calendar's 2048x2048 atlas, the
+//     prompts' 384x580 frame, the objective's 768x384 sheet, the minimap's 1024x1024 map quad, the location card's 48x48 glyphs);
+//   - its run: the draws of a group follow each other, so the group's draws are the run of draws in the box that starts
+//     with the first one and ends with the first draw outside (or the end of the pass); what the game draws after the HUD
+//     (an NPC's speech bubble, say) is never in a run.
+// Only the sprite and fill vertex shaders of the HUD are looked at, never the full screen quads or the world's composite.
+// NX_UW_HUD=0 turns it off; NX_UW_HUD_MARGIN=<px> is the gap to the edge (default 24); NX_UW_HUD_LOG=1 logs the pieces that
+// show up or go and, for 2 frames in 90 (400 lines at most), their draws ("hud ...").
+struct HudGroup {
+    float x0, x1, y0, y1;
+    uint32_t tw, th, cnt;
+    int dt;      // required depth test (0/1), or -1
+    int side;    // -1 left, +1 right
+    int need;    // draws that must sample the group's own texture in a frame for the group to be present
+    bool cur, prev;
+    int run;     // 0 not started, 1 running, 2 over (this frame)
+    int acnt;    // draws seen this frame that sample the group's own texture
+    const char* name;
+};
+enum { HUD_PROMPT, HUD_MAP, HUD_BANNER, HUD_DATE, HUD_QUEST, HUD_N };
+static HudGroup s_hud[HUD_N] = {
+    {30, 1080, 970, 1100, 384, 580, 0, -1, -1, 4, false, false, 0, 0, "prompts"},     // the button prompts (bottom left)
+    {1340, 1925, 440, 905, 1024, 1024, 4, -1, +1, 2, false, false, 0, 0, "minimap"},  // the minimap (its map is the only 1024x1024 quad)
+    {1200, 1930, 800, 1100, 48, 48, 4, -1, +1, 8, false, false, 0, 0, "location"},    // the location card (glyphs of 48x48)
+    {-30, 470, -40, 340, 2048, 2048, 0, -1, -1, 6, false, false, 0, 0, "date"},       // the calendar card (top left)
+    {900, 1930, -60, 300, 768, 384, 0, 1, +1, 4, false, false, 0, 0, "objective"},    // "Days until ..." and the objective (top right)
+};
+static uint64_t s_hud_frame = ~0ull;
+static int s_hud_logged = 0;
+struct HudCfg {
+    bool on, log;
+    float margin;
+};
+static const HudCfg& hud_cfg() {
+    static const HudCfg c = [] {
+        HudCfg h{};
+        h.on = !(std::getenv("NX_UW_HUD") && std::getenv("NX_UW_HUD")[0] == '0');
+        h.margin = std::getenv("NX_UW_HUD_MARGIN") ? float(std::atof(std::getenv("NX_UW_HUD_MARGIN"))) : 24.0f;
+        h.log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
+        return h;
+    }();
+    return c;
+}
 static int s_exp3d = 0;
 static SnapFsConfig s_snap_fs;
 static int s_snap_fs_count = 0;
@@ -1247,7 +1286,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     }
 
     const bool tex_empty = g_textures.bindings.empty();
-    float uw_mm_dx = 0.0f;  // uw24: x shift (pixels) of this draw's viewport: the minimap
+    float hud_dx = 0.0f;  // uw26: x shift (pixels) of this draw's viewport: a HUD piece anchored to a side
     if (!uw_on() && !live_flags()) {
         for (int i = 0; i < 4; i++) {
             const PipeMru& e = s_pipe_mru[i];
@@ -1403,63 +1442,79 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 }
             }
             uw_fq = full_quad, uw_sw = samples_wide;
-            static const bool s_mm_on = !(std::getenv("NX_UW_MM") && std::getenv("NX_UW_MM")[0] == '0');
-            static const bool s_mm_log = std::getenv("NX_UW_MMLOG") && std::getenv("NX_UW_MMLOG")[0] == '1';
-            if (uw_ui_target && s_mm_on && !full_quad && !g_state.attribs.empty() && !g_state.streams.empty()) {
-                const uint64_t mfr = g_frame.load();
-                if (mfr != s_mm_frame) {
-                    if (s_mm_cur != s_mm_prev || s_mm_frame == ~0ull)
-                        if (s_mm_log) log("mm: minimap %s from frame %llu", s_mm_cur ? "shown" : "gone", (unsigned long long)mfr);
-                    s_mm_frame = mfr, s_mm_prev = s_mm_cur, s_mm_cur = false;
-                }
-                const VertexAttrib& mva = g_state.attribs[0];
-                const VkFormat mvf = vk_vertex_format(mva.format);
-                float mxy[2] = {0, 0};
-                bool mok = false;
-                if ((mvf == VK_FORMAT_R32G32_SFLOAT || mvf == VK_FORMAT_R32G32B32_SFLOAT || mvf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
-                    mva.stream < g_state.streams.size() && mva.stream < 16) {
-                    const Range& mvb = g_state.vertex_buffers[mva.stream];
-                    const uint8_t* mbs = mvb.address ? guest_bytes(mvb.address) : nullptr;
-                    uint32_t mv0 = 0;
-                    bool midx = true;
-                    if (indexed) {
-                        const uint8_t* mib = guest_bytes(c.a[0]);
-                        const uint32_t misz = index_size(c.mask);
-                        if (mib && misz && misz <= 4) std::memcpy(&mv0, mib, misz), mv0 = uint32_t(int32_t(mv0) + c.i[1]);
-                        else midx = false;
-                    } else {
-                        mv0 = uint32_t(c.i[0]);
+            const HudCfg& s_hc = hud_cfg();
+            if (uw_ui_target && s_hc.on && !full_quad && !samples_wide && !g_state.attribs.empty() && !g_state.streams.empty() &&
+                (vs->hash.compare(0, 8, "b507e7ed") == 0 || vs->hash.compare(0, 8, "6b3a35b4") == 0)) {
+                const uint64_t hfr = g_frame.load();
+                if (hfr != s_hud_frame) {
+                    for (HudGroup& g : s_hud) {
+                        g.cur = g.acnt >= g.need;
+                        if (s_hc.log && s_hud_frame != ~0ull && g.cur != g.prev)
+                            log("hud: %s %s from frame %llu", g.name, g.cur ? "shown" : "gone", (unsigned long long)hfr);
+                        g.prev = g.cur, g.cur = false, g.run = 0, g.acnt = 0;
                     }
-                    const uint64_t moff = uint64_t(mv0) * g_state.streams[mva.stream].stride + mva.offset;
-                    if (midx && mbs && moff + 8 <= mvb.size) std::memcpy(mxy, mbs + moff, 8), mok = std::isfinite(mxy[0]) && std::isfinite(mxy[1]);
+                    s_hud_frame = hfr;
                 }
-                if (mok) {
-                    static constexpr float s_mm_x0 = 1340.0f, s_mm_x1 = 1925.0f, s_mm_y0 = 440.0f, s_mm_y1 = 905.0f;
-                    const bool inside = mxy[0] >= s_mm_x0 && mxy[0] <= s_mm_x1 && mxy[1] >= s_mm_y0 && mxy[1] <= s_mm_y1;
-                    if (inside && count == 4)
+                const VertexAttrib& hva = g_state.attribs[0];
+                const VkFormat hvf = vk_vertex_format(hva.format);
+                float hxy[2] = {0, 0};
+                bool hok = false;
+                if ((hvf == VK_FORMAT_R32G32_SFLOAT || hvf == VK_FORMAT_R32G32B32_SFLOAT || hvf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                    hva.stream < g_state.streams.size() && hva.stream < 16) {
+                    const Range& hvb = g_state.vertex_buffers[hva.stream];
+                    const uint8_t* hbs = hvb.address ? guest_bytes(hvb.address) : nullptr;
+                    uint32_t hv0 = 0;
+                    bool hidx = true;
+                    if (indexed) {
+                        const uint8_t* hib = guest_bytes(c.a[0]);
+                        const uint32_t hisz = index_size(c.mask);
+                        if (hib && hisz && hisz <= 4) std::memcpy(&hv0, hib, hisz), hv0 = uint32_t(int32_t(hv0) + c.i[1]);
+                        else hidx = false;
+                    } else {
+                        hv0 = uint32_t(c.i[0]);
+                    }
+                    const uint64_t hoff = uint64_t(hv0) * g_state.streams[hva.stream].stride + hva.offset;
+                    if (hidx && hbs && hoff + 8 <= hvb.size) std::memcpy(hxy, hbs + hoff, 8), hok = std::isfinite(hxy[0]) && std::isfinite(hxy[1]);
+                }
+                // positions in the guest's 1920x1080 pixels (a 1280x720 UI pass is scaled up to them)
+                const float gs = g_state.has_viewport && g_state.viewport[2] > 0 ? 1920.0f / float(g_state.viewport[2]) : 1.0f;
+                const float gx = hxy[0] * gs, gy = hxy[1] * gs;
+                int hg = -1;
+                for (int g = 0; g < HUD_N; g++) {
+                    HudGroup& h = s_hud[g];
+                    if (!h.prev || h.run == 2) continue;
+                    const bool member = hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
+                                        (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
+                    if (member) {
+                        if (hg < 0) hg = g;
+                        h.run = 1;
+                    } else if (h.run == 1) {
+                        h.run = 2;  // the first draw outside ends the group's run
+                    }
+                }
+                // presence for the next frame: enough draws in the box that sample the group's own texture
+                if (hok)
+                    for (HudGroup& h : s_hud) {
+                        if (!(gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1) || (h.cnt && count != h.cnt)) continue;
                         for (const ResolvedTexture& r : g_textures.resolved)
                             if (r.texture)
-                                if (GpuImage* si = image_of(r.texture); si && si->width == 1024 && si->height == 1024) s_mm_cur = true;
-                    if (inside && s_mm_prev) {
-                        static const char* const s_mm_shift_env = std::getenv("NX_UW_MM_SHIFT");
-                        static const float s_mm_margin = std::getenv("NX_UW_MM_MARGIN") ? float(std::atof(std::getenv("NX_UW_MM_MARGIN"))) : 24.0f;
-                        const float dx = s_mm_shift_env ? float(std::atof(s_mm_shift_env))
-                                                        : float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f - s_mm_margin;
-                        uw_mm_dx = dx;
+                                if (GpuImage* si = image_of(r.texture); si && si->width == h.tw && si->height == h.th) {
+                                    h.acnt++;
+                                    break;
+                                }
                     }
-                    if (s_mm_log && inside && s_mm_logged < 400 && (mfr % 90) < 2) {
-                        s_mm_logged++;
-                        std::string msmp;
-                        for (const ResolvedTexture& r : g_textures.resolved) {
-                            GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
-                            char bb[40];
-                            std::snprintf(bb, sizeof bb, " %ux%u", si ? si->width : 0, si ? si->height : 0);
-                            msmp += bb;
-                        }
-                        log("mm f%llu d%llu vs %s fs %s n %llu dt %d bl %d first %.1f %.1f dx %.0f smp%s", (unsigned long long)mfr,
-                            (unsigned long long)g_stats.total, vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)count,
-                            g_state.depth.depth_test, g_state.color.blend_enable[0], double(mxy[0]), double(mxy[1]), double(uw_mm_dx),
-                            msmp.c_str());
+                if (hg >= 0) {
+                    const float bar = float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f;  // the black side bar
+                    hud_dx = float(s_hud[hg].side) * std::max(0.0f, bar - s_hc.margin);
+                }
+                if (s_hc.log && hok && s_hud_logged < 400 && (hfr % 90) < 2) {
+                    bool near_hud = false;
+                    for (const HudGroup& h : s_hud) near_hud = near_hud || h.prev;
+                    if (near_hud) {
+                        s_hud_logged++;
+                        log("hud f%llu d%llu %s vs %s fs %s n %llu dt %d first %.1f %.1f dx %.0f", (unsigned long long)hfr, (unsigned long long)g_stats.total,
+                            hg >= 0 ? s_hud[hg].name : "-", vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)count,
+                            g_state.depth.depth_test, double(gx), double(gy), double(hud_dx));
                     }
                 }
             }
@@ -1672,9 +1727,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             sc.offset.x = x, sc.extent.width = uint32_t(w);
         }
     }
-    if (uw_mm_dx != 0.0f) {  // uw24: the minimap: the viewport (and its scissor) moved to the right
-        vp.x += uw_mm_dx;
-        if (g_state.has_scissor) sc.offset.x += int32_t(uw_mm_dx);
+    if (hud_dx != 0.0f) {  // uw26: a HUD piece anchored to a side: its viewport (and its scissor, if not the whole target) moved
+        vp.x += hud_dx;
+        if (g_state.has_scissor &&
+            !(sc.offset.x <= 0 && sc.offset.y <= 0 && sc.extent.width >= g_pass_extent.width && sc.extent.height >= g_pass_extent.height)) {
+            const int32_t nx0 = std::max(0, sc.offset.x + int32_t(hud_dx));
+            const int32_t nx1 = std::min<int32_t>(int32_t(g_pass_extent.width), sc.offset.x + int32_t(sc.extent.width) + int32_t(hud_dx));
+            sc.offset.x = nx0, sc.extent.width = uint32_t(std::max(0, nx1 - nx0));
+        }
     }
     if (g_hud_target) {  // NX_HUD_1080: the guest's 1280x720 pixels, 3/2 (or 5/4) each
         const float k = hud_scale();
