@@ -731,6 +731,8 @@ static HudGroup s_hud[HUD_N] = {
 };
 static bool s_mm_dt = false;  // the minimap's run has seen a draw with the depth test on
 static bool s_mm_ok = false;  // ... and its map
+static bool s_dump_all = false;  // the dump of a battle frame lists the draws of the whole screen
+static int s_hud_dump_bat = 0;
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
 static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0, 0};
@@ -1455,7 +1457,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
             uw_fq = full_quad, uw_sw = samples_wide;
             const HudCfg& s_hc = hud_cfg();
-            if (s_hud_dump > 0 && uw_ui_target && s_hud_dump_n < 260 &&
+            if (s_hud_dump > 0 && uw_ui_target && s_hud_dump_n < 300 &&
                 !(!full_quad && !samples_wide && (vs->hash.compare(0, 8, "b507e7ed") == 0 || vs->hash.compare(0, 8, "6b3a35b4") == 0))) {
                 s_hud_dump_n++;
                 uint32_t tw = 0, th = 0;
@@ -1490,6 +1492,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         s_hud_dump = 1, s_hud_dump_pal++, s_hud_dump_n = 0, s_pal_last = hfr;
                         log("hud: no real-world minimap in f%llu: this frame is dumped (all UI draws), %d of 5", (unsigned long long)hfr, s_hud_dump_pal);
                     }
+                    static uint64_t s_bat_last = 0;
+                    if (s_hc.log && s_hud_frame != ~0ull && s_hud_dump == 0 && s_hud_dump_bat < 6 && hfr >= s_bat_last + 120 &&
+                        s_hud[HUD_PARTY].acnt >= s_hud[HUD_PARTY].need && s_hud[HUD_BANNER].acnt < s_hud[HUD_BANNER].need &&
+                        s_hud[HUD_QUEST].acnt < s_hud[HUD_QUEST].need && s_hud[HUD_MAP].acnt < s_hud[HUD_MAP].need) {
+                        s_hud_dump = 1, s_hud_dump_bat++, s_hud_dump_n = 0, s_bat_last = hfr, s_dump_all = true;
+                        log("hud: battle frame f%llu is dumped (all UI draws), %d of 6", (unsigned long long)hfr, s_hud_dump_bat);
+                    }
+                    if (s_hud_dump == 0) s_dump_all = false;
                     for (int& m : s_hud_moved) m = 0;
                     s_mm_dt = false, s_mm_ok = false;
                     for (HudGroup& g : s_hud) {
@@ -1585,7 +1595,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     break;
                                 }
                     }
-                if (s_hud_dump > 0 && s_hud_dump_n < 260 && hok && gx >= 500.0f) {
+                if (s_hud_dump > 0 && s_hud_dump_n < 300 && hok && (s_dump_all || gx >= 500.0f)) {
                     s_hud_dump_n++;
                     uint32_t tw = 0, th = 0;
                     for (const ResolvedTexture& r : g_textures.resolved)
