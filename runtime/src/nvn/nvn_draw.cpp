@@ -1533,7 +1533,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
                     const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now));  // the card follows the minimap
-                    if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2) continue;
+                    if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2 || (g == HUD_BANNER && !seq && h.run == 0 && (mm.prev || mm.run == 1))) continue;
                     bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                   (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
                     if (seq && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
