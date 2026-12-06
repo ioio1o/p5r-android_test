@@ -702,10 +702,9 @@ static void uilog_flush(uint64_t frame_done) {
 // Only the sprite and fill vertex shaders of the HUD are looked at, never the full screen quads or the world's composite.
 // The minimap is the exception: its map quad moves and changes size from one area to the next, so it is found by its
 // dark circle (a fan of 432 vertices centred on (1632, 712.5)), in the frame itself, and it is the draws that follow the
-// circle with the depth test on: the circle's masks, the map, the icons (the fan and quads of 4/6 vertices sampling a
-// texture of at least 512x512) up to the first draw that is none of those.
+// circle with the depth test on (masks, map, icons), up to the first draw with it off.
 // The location card is the same: it is drawn right after the minimap, so when the minimap's run ends, the draws that go
-// on with the depth test off and a first vertex on the right half of the screen are the card's, up to the first draw that is not
+// on with the depth test off and a first vertex on the right of the screen (x >= 600) are the card's, up to the first draw that is not
 // (the calendar card starts on the left). Its place in the screen and its size (a longer name makes a wider card) do not matter.
 // Without a minimap on the screen the old way (box and glyph count) stays.
 // NX_UW_HUD=0 turns it off; NX_UW_HUD_MARGIN=<px> is the gap to the edge (default 24); NX_UW_HUD_LOG=1 logs the pieces that
@@ -1510,16 +1509,18 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 if (mm.run == 1) {
-                    bool member = mm_fan;
-                    if (!member && g_state.depth.depth_test) {
-                        if (is_fill) member = count == 432;
-                        else if (count == 4 || count == 6)
-                            for (const ResolvedTexture& r : g_textures.resolved)
-                                if (r.texture)
-                                    if (GpuImage* si = image_of(r.texture); si && si->width >= 512 && si->height >= 512) member = true;
+                    const bool member = mm_fan || g_state.depth.depth_test;
+                    if (member) {
+                        hg = HUD_MAP;
+                    } else {
+                        mm.run = 2, mm_ended_now = true;
+                        if (s_hc.log && s_hud_logged < 400 && (hfr % 60) < 2) {
+                            s_hud_logged++;
+                            log("hud: minimap run ended f%llu d%llu after %d draws by vs %s n %llu dt %d first %.1f %.1f", (unsigned long long)hfr,
+                                (unsigned long long)g_stats.total, s_hud_moved[HUD_MAP], vs->hash.c_str(), (unsigned long long)count,
+                                g_state.depth.depth_test, double(gx), double(gy));
+                        }
                     }
-                    if (member) hg = HUD_MAP;
-                    else mm.run = 2, mm_ended_now = true;
                 }
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
@@ -1527,7 +1528,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2) continue;
                     bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                   (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
-                    if (seq && !g_state.depth.depth_test && (!hok || gx >= 900.0f)) member = true;
+                    if (seq && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
                     if (member) {
                         if (hg < 0) hg = g;
                         h.run = 1;
