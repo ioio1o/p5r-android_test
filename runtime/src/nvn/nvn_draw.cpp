@@ -720,17 +720,19 @@ struct HudGroup {
     int acnt;    // draws seen this frame that sample the group's own texture
     const char* name;
 };
-enum { HUD_PROMPT, HUD_MAP, HUD_BANNER, HUD_DATE, HUD_QUEST, HUD_N };
+enum { HUD_PROMPT, HUD_MAP, HUD_BANNER, HUD_DATE, HUD_QUEST, HUD_PARTY, HUD_N };
 static HudGroup s_hud[HUD_N] = {
     {30, 1080, 970, 1100, 384, 580, 0, -1, -1, 4, false, false, 0, 0, "prompts"},     // the button prompts (bottom left)
     {1340, 1925, 440, 905, 1024, 1024, 4, -1, +1, 2, false, false, 0, 0, "minimap"},  // the minimap (its map is the only 1024x1024 quad)
     {1200, 1930, 800, 1100, 48, 48, 4, -1, +1, 8, false, false, 0, 0, "location"},    // the location card (glyphs of 48x48)
     {-30, 470, -40, 340, 2048, 2048, 0, -1, -1, 6, false, false, 0, 0, "date"},       // the calendar card (top left)
     {900, 1930, -60, 300, 768, 384, 0, 1, +1, 4, false, false, 0, 0, "objective"},    // "Days until ..." and the objective (top right)
+    {1380, 1930, 840, 1100, 1536, 1536, 6, 0, +1, 4, false, false, 0, 0, "party"},    // the party portraits and HP bars (bottom right, palaces)
 };
+static bool s_mm_dt = false;  // the minimap's run has seen a draw with the depth test on
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
-static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0};
+static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0, 0};
 static int s_hud_dump = 0, s_hud_dump_eps = 0, s_hud_dump_n = 0, s_hud_dump_pal = 0;  // NX_UW_HUD_LOG: draws of a frame where the card was not moved
 struct HudCfg {
     bool on, log;
@@ -1488,6 +1490,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         log("hud: no real-world minimap in f%llu: this frame is dumped (all UI draws), %d of 5", (unsigned long long)hfr, s_hud_dump_pal);
                     }
                     for (int& m : s_hud_moved) m = 0;
+                    s_mm_dt = false;
                     for (HudGroup& g : s_hud) {
                         g.cur = g.acnt >= g.need;
                         if (s_hc.log && s_hud_frame != ~0ull && g.cur != g.prev)
@@ -1524,7 +1527,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 HudGroup& mm = s_hud[HUD_MAP];
                 bool mm_ended_now = false;  // this draw is the first after the minimap's run: the location card may start here
                 const bool is_fill = vs->hash.compare(0, 8, "6b3a35b4") == 0;
-                const bool mm_fan = hok && is_fill && count == 432 && gx >= 1500 && gx <= 1760 && gy >= 600 && gy <= 830;
+                const bool mm_fan = hok && is_fill && count == 432 && gx >= 1500 && gx <= 1760 && gy >= 480 && gy <= 830;
                 if (mm_fan && mm.run == 0) {
                     mm.run = 1, mm.acnt = mm.need;
                     if (s_hc.log && s_hud_logged < 400 && !mm.prev) {
@@ -1533,7 +1536,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 if (mm.run == 1) {
-                    const bool member = mm_fan || g_state.depth.depth_test;
+                    if (g_state.depth.depth_test) s_mm_dt = true;
+                    const bool member = mm_fan || g_state.depth.depth_test || !s_mm_dt;
                     if (member) {
                         hg = HUD_MAP;
                     } else {
@@ -1549,10 +1553,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
                     const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now));  // the card follows the minimap
+                    const bool cont = seq || (g == HUD_PARTY && h.run == 1);
                     if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2 || (g == HUD_BANNER && !seq && h.run == 0 && (mm.prev || mm.run == 1))) continue;
                     bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                   (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
-                    if (seq && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
+                    if (cont && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
                     if (member) {
                         if (hg < 0) hg = g;
                         h.run = 1;
