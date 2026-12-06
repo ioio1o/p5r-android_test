@@ -731,6 +731,7 @@ static HudGroup s_hud[HUD_N] = {
 };
 static bool s_mm_dt = false;  // the minimap's run has seen a draw with the depth test on
 static bool s_mm_ok = false;  // ... and its map
+static int s_wheel_moved = 0;
 static bool s_dump_all = false;  // the dump of a battle frame lists the draws of the whole screen
 static int s_hud_dump_bat = 0;
 static uint64_t s_hud_frame = ~0ull;
@@ -1500,6 +1501,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         log("hud: battle frame f%llu is dumped (all UI draws), %d of 6", (unsigned long long)hfr, s_hud_dump_bat);
                     }
                     if (s_hud_dump == 0) s_dump_all = false;
+                    if (s_hc.log && s_wheel_moved > 0 && s_hud_frame != ~0ull && (s_hud_frame % 120) == 0) {
+                        log("hud: wheel draws moved in f%llu: %d", (unsigned long long)s_hud_frame, s_wheel_moved);
+                    }
+                    s_wheel_moved = 0;
                     for (int& m : s_hud_moved) m = 0;
                     s_mm_dt = false, s_mm_ok = false;
                     for (HudGroup& g : s_hud) {
@@ -1604,6 +1609,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
                     log("hud dump f%llu g%d mm.run %d n %llu dt %d vs %.8s xy %.0f %.0f tex %ux%u", (unsigned long long)hfr, hg, mm.run,
                         (unsigned long long)count, g_state.depth.depth_test, vs->hash.c_str(), double(gx), double(gy), tw, th);
+                }
+                static const float s_wheel_dx = std::getenv("NX_UW_WHEEL_DX") ? float(std::atof(std::getenv("NX_UW_WHEEL_DX"))) : 0.0f;
+                if (hg < 0 && s_wheel_dx != 0.0f && hok && g_state.depth.depth_test && gy >= 380.0f && s_hud[HUD_PARTY].prev &&
+                    !s_hud[HUD_QUEST].prev && !s_hud[HUD_BANNER].prev && !s_hud[HUD_MAP].prev) {
+                    hud_dx = s_wheel_dx;
+                    s_wheel_moved++;
                 }
                 if (hg >= 0) {
                     s_hud_moved[hg]++;
