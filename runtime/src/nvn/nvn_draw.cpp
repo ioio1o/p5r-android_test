@@ -731,6 +731,7 @@ static HudGroup s_hud[HUD_N] = {
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
 static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0};
+static int s_hud_dump = 0, s_hud_dump_eps = 0, s_hud_dump_n = 0;  // NX_UW_HUD_LOG: draws of a frame where the card was not moved
 struct HudCfg {
     bool on, log;
     float margin;
@@ -1463,6 +1464,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             s_hud[HUD_BANNER].need, s_hud[HUD_DATE].acnt, s_hud[HUD_DATE].need, s_hud[HUD_QUEST].acnt, s_hud[HUD_QUEST].need,
                             s_hud_moved[HUD_PROMPT], s_hud_moved[HUD_MAP], s_hud_moved[HUD_BANNER], s_hud_moved[HUD_DATE], s_hud_moved[HUD_QUEST]);
                     }
+                    if (s_hud_dump > 0) s_hud_dump--;
+                    if (s_hc.log && s_hud_frame != ~0ull && s_hud_dump == 0 && s_hud_dump_eps < 3 && s_hud[HUD_MAP].acnt >= s_hud[HUD_MAP].need &&
+                        s_hud[HUD_BANNER].acnt >= s_hud[HUD_BANNER].need && s_hud_moved[HUD_BANNER] == 0) {
+                        s_hud_dump = 2, s_hud_dump_eps++, s_hud_dump_n = 0;
+                        log("hud: card not moved in f%llu (minimap %d draws moved, card %d draws seen): next 2 frames are dumped", (unsigned long long)s_hud_frame,
+                            s_hud_moved[HUD_MAP], s_hud[HUD_BANNER].acnt);
+                    }
                     for (int& m : s_hud_moved) m = 0;
                     for (HudGroup& g : s_hud) {
                         g.cur = g.acnt >= g.need;
@@ -1547,6 +1555,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     break;
                                 }
                     }
+                if (s_hud_dump > 0 && s_hud_dump_n < 150 && hok && gx >= 500.0f) {
+                    s_hud_dump_n++;
+                    uint32_t tw = 0, th = 0;
+                    for (const ResolvedTexture& r : g_textures.resolved)
+                        if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
+                    log("hud dump f%llu g%d mm.run %d n %llu dt %d vs %.8s xy %.0f %.0f tex %ux%u", (unsigned long long)hfr, hg, mm.run,
+                        (unsigned long long)count, g_state.depth.depth_test, vs->hash.c_str(), double(gx), double(gy), tw, th);
+                }
                 if (hg >= 0) {
                     s_hud_moved[hg]++;
                     const float bar = float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f;  // the black side bar
