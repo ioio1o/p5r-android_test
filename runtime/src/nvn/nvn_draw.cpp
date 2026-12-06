@@ -704,6 +704,10 @@ static void uilog_flush(uint64_t frame_done) {
 // dark circle (a fan of 432 vertices centred on (1632, 712.5)), in the frame itself, and it is the draws that follow the
 // circle with the depth test on: the circle's masks, the map, the icons (the fan and quads of 4/6 vertices sampling a
 // texture of at least 512x512) up to the first draw that is none of those.
+// The location card is the same: it is drawn right after the minimap, so when the minimap's run ends, the draws that go
+// on with the depth test off and a first vertex on the right half of the screen are the card's, up to the first draw that is not
+// (the calendar card starts on the left). Its place in the screen and its size (a longer name makes a wider card) do not matter.
+// Without a minimap on the screen the old way (box and glyph count) stays.
 // NX_UW_HUD=0 turns it off; NX_UW_HUD_MARGIN=<px> is the gap to the edge (default 24); NX_UW_HUD_LOG=1 logs the pieces that
 // show up or go and, for 2 frames in 90 (400 lines at most), their draws ("hud ...").
 struct HudGroup {
@@ -727,6 +731,7 @@ static HudGroup s_hud[HUD_N] = {
 };
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
+static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0};
 struct HudCfg {
     bool on, log;
     float margin;
@@ -1454,10 +1459,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     static uint64_t s_hud_sum = 0;
                     if (s_hc.log && s_hud_frame != ~0ull && hfr >= s_hud_sum + 120) {
                         s_hud_sum = hfr;
-                        log("hud sum f%llu: prompts %d/%d minimap %d/%d location %d/%d date %d/%d objective %d/%d", (unsigned long long)s_hud_frame,
+                        log("hud sum f%llu: prompts %d/%d minimap %d/%d location %d/%d date %d/%d objective %d/%d, draws moved %d %d %d %d %d", (unsigned long long)s_hud_frame,
                             s_hud[HUD_PROMPT].acnt, s_hud[HUD_PROMPT].need, s_hud[HUD_MAP].acnt, s_hud[HUD_MAP].need, s_hud[HUD_BANNER].acnt,
-                            s_hud[HUD_BANNER].need, s_hud[HUD_DATE].acnt, s_hud[HUD_DATE].need, s_hud[HUD_QUEST].acnt, s_hud[HUD_QUEST].need);
+                            s_hud[HUD_BANNER].need, s_hud[HUD_DATE].acnt, s_hud[HUD_DATE].need, s_hud[HUD_QUEST].acnt, s_hud[HUD_QUEST].need,
+                            s_hud_moved[HUD_PROMPT], s_hud_moved[HUD_MAP], s_hud_moved[HUD_BANNER], s_hud_moved[HUD_DATE], s_hud_moved[HUD_QUEST]);
                     }
+                    for (int& m : s_hud_moved) m = 0;
                     for (HudGroup& g : s_hud) {
                         g.cur = g.acnt >= g.need;
                         if (s_hc.log && s_hud_frame != ~0ull && g.cur != g.prev)
@@ -1492,11 +1499,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const float gx = hxy[0] * gs, gy = hxy[1] * gs;
                 int hg = -1;
                 HudGroup& mm = s_hud[HUD_MAP];
+                bool mm_ended_now = false;  // this draw is the first after the minimap's run: the location card may start here
                 const bool is_fill = vs->hash.compare(0, 8, "6b3a35b4") == 0;
                 const bool mm_fan = hok && is_fill && count == 432 && gx >= 1500 && gx <= 1760 && gy >= 600 && gy <= 830;
                 if (mm_fan && mm.run == 0) {
                     mm.run = 1, mm.acnt = mm.need;
-                    if (s_hc.log && s_hud_logged < 400) {
+                    if (s_hc.log && s_hud_logged < 400 && !mm.prev) {
                         s_hud_logged++;
                         log("hud: minimap circle f%llu d%llu at %.1f %.1f", (unsigned long long)hfr, (unsigned long long)g_stats.total, double(gx), double(gy));
                     }
@@ -1511,13 +1519,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     if (GpuImage* si = image_of(r.texture); si && si->width >= 512 && si->height >= 512) member = true;
                     }
                     if (member) hg = HUD_MAP;
-                    else mm.run = 2;
+                    else mm.run = 2, mm_ended_now = true;
                 }
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
-                    if (g == HUD_MAP || !h.prev || h.run == 2) continue;
-                    const bool member = hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
-                                        (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
+                    const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now));  // the card follows the minimap
+                    if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2) continue;
+                    bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
+                                  (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
+                    if (seq && !g_state.depth.depth_test && (!hok || gx >= 900.0f)) member = true;
                     if (member) {
                         if (hg < 0) hg = g;
                         h.run = 1;
@@ -1537,6 +1547,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                 }
                     }
                 if (hg >= 0) {
+                    s_hud_moved[hg]++;
                     const float bar = float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f;  // the black side bar
                     hud_dx = float(s_hud[hg].side) * std::max(0.0f, bar - s_hc.margin);
                 }
