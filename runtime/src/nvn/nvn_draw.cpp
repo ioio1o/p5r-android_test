@@ -1611,10 +1611,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         (unsigned long long)count, g_state.depth.depth_test, vs->hash.c_str(), double(gx), double(gy), tw, th);
                 }
                 static const float s_wheel_dx = std::getenv("NX_UW_WHEEL_DX") ? float(std::atof(std::getenv("NX_UW_WHEEL_DX"))) : 0.0f;
-                if (hg < 0 && s_wheel_dx != 0.0f && hok && g_state.depth.depth_test && gy >= 380.0f && s_hud[HUD_PARTY].prev &&
-                    !s_hud[HUD_QUEST].prev && !s_hud[HUD_BANNER].prev && !s_hud[HUD_MAP].prev) {
-                    hud_dx = s_wheel_dx;
-                    s_wheel_moved++;
+                static const float s_wheel_ldx = std::getenv("NX_UW_WHEEL_LDX") ? float(std::atof(std::getenv("NX_UW_WHEEL_LDX"))) : 0.0f;
+                if (hg < 0 && hok && gy >= 380.0f && s_hud[HUD_PARTY].prev && !s_hud[HUD_QUEST].prev && !s_hud[HUD_BANNER].prev &&
+                    !s_hud[HUD_MAP].prev) {
+                    const float wdx = g_state.depth.depth_test ? s_wheel_dx : s_wheel_ldx;
+                    if (wdx != 0.0f) {
+                        hud_dx = wdx;
+                        s_wheel_moved++;
+                    }
                 }
                 if (hg >= 0) {
                     s_hud_moved[hg]++;
