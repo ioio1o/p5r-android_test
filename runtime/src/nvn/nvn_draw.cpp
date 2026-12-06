@@ -727,7 +727,7 @@ static HudGroup s_hud[HUD_N] = {
     {1200, 1930, 800, 1100, 48, 48, 4, -1, +1, 8, false, false, 0, 0, "location"},    // the location card (glyphs of 48x48)
     {-30, 470, -40, 340, 2048, 2048, 0, -1, -1, 6, false, false, 0, 0, "date"},       // the calendar card (top left)
     {900, 1930, -60, 300, 768, 384, 0, 1, +1, 4, false, false, 0, 0, "objective"},    // "Days until ..." and the objective (top right)
-    {1380, 1930, 840, 1100, 1536, 1536, 6, 0, +1, 4, false, false, 0, 0, "party"},    // the party portraits and HP bars (bottom right, palaces)
+    {1380, 1930, 800, 1100, 1536, 1536, 6, 0, +1, 4, false, false, 0, 0, "party"},    // the party portraits and HP bars (bottom right, palaces)
 };
 static bool s_mm_dt = false;  // the minimap's run has seen a draw with the depth test on
 static bool s_mm_ok = false;  // ... and its map
@@ -1571,9 +1571,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 }
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
-                    const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now));  // the card follows the minimap
-                    const bool cont = seq || (g == HUD_PARTY && h.run == 1);
+                    const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now && s_mm_ok));  // the card follows the minimap
+                    const bool cont = seq;
                     if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2 || (g == HUD_BANNER && !seq && h.run == 0 && (mm.prev || (mm.run == 1 && s_mm_ok)))) continue;
+                    if (g == HUD_PARTY && h.run == 1 && is_fill && count == 4 && hok && std::fabs(gx - 640.0f) < 2.0f && std::fabs(gy - 540.0f) < 2.0f)
+                        continue;
                     bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                   (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
                     if (cont && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
