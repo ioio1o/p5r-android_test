@@ -700,6 +700,10 @@ static void uilog_flush(uint64_t frame_done) {
 //     with the first one and ends with the first draw outside (or the end of the pass); what the game draws after the HUD
 //     (an NPC's speech bubble, say) is never in a run.
 // Only the sprite and fill vertex shaders of the HUD are looked at, never the full screen quads or the world's composite.
+// The minimap is the exception: its map quad moves and changes size from one area to the next, so it is found by its
+// dark circle (a fan of 432 vertices centred on (1632, 712.5)), in the frame itself, and it is the draws that follow the
+// circle with the depth test on: the circle's masks, the map, the icons (the fan and quads of 4/6 vertices sampling a
+// texture of at least 512x512) up to the first draw that is none of those.
 // NX_UW_HUD=0 turns it off; NX_UW_HUD_MARGIN=<px> is the gap to the edge (default 24); NX_UW_HUD_LOG=1 logs the pieces that
 // show up or go and, for 2 frames in 90 (400 lines at most), their draws ("hud ...").
 struct HudGroup {
@@ -1447,6 +1451,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 (vs->hash.compare(0, 8, "b507e7ed") == 0 || vs->hash.compare(0, 8, "6b3a35b4") == 0)) {
                 const uint64_t hfr = g_frame.load();
                 if (hfr != s_hud_frame) {
+                    static uint64_t s_hud_sum = 0;
+                    if (s_hc.log && s_hud_frame != ~0ull && hfr >= s_hud_sum + 120) {
+                        s_hud_sum = hfr;
+                        log("hud sum f%llu: prompts %d/%d minimap %d/%d location %d/%d date %d/%d objective %d/%d", (unsigned long long)s_hud_frame,
+                            s_hud[HUD_PROMPT].acnt, s_hud[HUD_PROMPT].need, s_hud[HUD_MAP].acnt, s_hud[HUD_MAP].need, s_hud[HUD_BANNER].acnt,
+                            s_hud[HUD_BANNER].need, s_hud[HUD_DATE].acnt, s_hud[HUD_DATE].need, s_hud[HUD_QUEST].acnt, s_hud[HUD_QUEST].need);
+                    }
                     for (HudGroup& g : s_hud) {
                         g.cur = g.acnt >= g.need;
                         if (s_hc.log && s_hud_frame != ~0ull && g.cur != g.prev)
@@ -1480,9 +1491,31 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const float gs = g_state.has_viewport && g_state.viewport[2] > 0 ? 1920.0f / float(g_state.viewport[2]) : 1.0f;
                 const float gx = hxy[0] * gs, gy = hxy[1] * gs;
                 int hg = -1;
+                HudGroup& mm = s_hud[HUD_MAP];
+                const bool is_fill = vs->hash.compare(0, 8, "6b3a35b4") == 0;
+                const bool mm_fan = hok && is_fill && count == 432 && gx >= 1500 && gx <= 1760 && gy >= 600 && gy <= 830;
+                if (mm_fan && mm.run == 0) {
+                    mm.run = 1, mm.acnt = mm.need;
+                    if (s_hc.log && s_hud_logged < 400) {
+                        s_hud_logged++;
+                        log("hud: minimap circle f%llu d%llu at %.1f %.1f", (unsigned long long)hfr, (unsigned long long)g_stats.total, double(gx), double(gy));
+                    }
+                }
+                if (mm.run == 1) {
+                    bool member = mm_fan;
+                    if (!member && g_state.depth.depth_test) {
+                        if (is_fill) member = count == 432;
+                        else if (count == 4 || count == 6)
+                            for (const ResolvedTexture& r : g_textures.resolved)
+                                if (r.texture)
+                                    if (GpuImage* si = image_of(r.texture); si && si->width >= 512 && si->height >= 512) member = true;
+                    }
+                    if (member) hg = HUD_MAP;
+                    else mm.run = 2;
+                }
                 for (int g = 0; g < HUD_N; g++) {
                     HudGroup& h = s_hud[g];
-                    if (!h.prev || h.run == 2) continue;
+                    if (g == HUD_MAP || !h.prev || h.run == 2) continue;
                     const bool member = hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                         (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
                     if (member) {
@@ -1507,15 +1540,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     const float bar = float(g_pass_extent.width) * (1.0f - 1.0f / uw_factor()) * 0.5f;  // the black side bar
                     hud_dx = float(s_hud[hg].side) * std::max(0.0f, bar - s_hc.margin);
                 }
-                if (s_hc.log && hok && s_hud_logged < 400 && (hfr % 90) < 2) {
-                    bool near_hud = false;
-                    for (const HudGroup& h : s_hud) near_hud = near_hud || h.prev;
-                    if (near_hud) {
-                        s_hud_logged++;
-                        log("hud f%llu d%llu %s vs %s fs %s n %llu dt %d first %.1f %.1f dx %.0f", (unsigned long long)hfr, (unsigned long long)g_stats.total,
-                            hg >= 0 ? s_hud[hg].name : "-", vs->hash.c_str(), fs ? fs->hash.c_str() : "-", (unsigned long long)count,
-                            g_state.depth.depth_test, double(gx), double(gy), double(hud_dx));
-                    }
+                if (s_hc.log && hok && hg == HUD_MAP && count == 4 && s_hud_logged < 400 && (hfr % 30) == 0) {
+                    s_hud_logged++;
+                    uint32_t tw = 0, th = 0;
+                    for (const ResolvedTexture& r : g_textures.resolved)
+                        if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
+                    log("hud map f%llu d%llu first %.1f %.1f tex %ux%u dx %.0f", (unsigned long long)hfr, (unsigned long long)g_stats.total, double(gx),
+                        double(gy), tw, th, double(hud_dx));
                 }
             }
             if (!samples_wide && !full_quad) {
