@@ -730,6 +730,7 @@ static HudGroup s_hud[HUD_N] = {
     {1380, 1930, 840, 1100, 1536, 1536, 6, 0, +1, 4, false, false, 0, 0, "party"},    // the party portraits and HP bars (bottom right, palaces)
 };
 static bool s_mm_dt = false;  // the minimap's run has seen a draw with the depth test on
+static bool s_mm_ok = false;  // ... and its map
 static uint64_t s_hud_frame = ~0ull;
 static int s_hud_logged = 0;
 static int s_hud_moved[HUD_N] = {0, 0, 0, 0, 0, 0};
@@ -1490,7 +1491,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         log("hud: no real-world minimap in f%llu: this frame is dumped (all UI draws), %d of 5", (unsigned long long)hfr, s_hud_dump_pal);
                     }
                     for (int& m : s_hud_moved) m = 0;
-                    s_mm_dt = false;
+                    s_mm_dt = false, s_mm_ok = false;
                     for (HudGroup& g : s_hud) {
                         g.cur = g.acnt >= g.need;
                         if (s_hc.log && s_hud_frame != ~0ull && g.cur != g.prev)
@@ -1529,17 +1530,25 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const bool is_fill = vs->hash.compare(0, 8, "6b3a35b4") == 0;
                 const bool mm_fan = hok && is_fill && count == 432 && gx >= 1500 && gx <= 1760 && gy >= 480 && gy <= 830;
                 if (mm_fan && mm.run == 0) {
-                    mm.run = 1, mm.acnt = mm.need;
-                    if (s_hc.log && s_hud_logged < 400 && !mm.prev) {
-                        s_hud_logged++;
-                        log("hud: minimap circle f%llu d%llu at %.1f %.1f", (unsigned long long)hfr, (unsigned long long)g_stats.total, double(gx), double(gy));
-                    }
+                    mm.run = 1;
                 }
                 if (mm.run == 1) {
                     if (g_state.depth.depth_test) s_mm_dt = true;
+                    if (g_state.depth.depth_test && !s_mm_ok && hok && (count == 4 || count == 6))
+                        for (const ResolvedTexture& r : g_textures.resolved)
+                            if (r.texture)
+                                if (GpuImage* si = image_of(r.texture); si && si->width >= 1024 && si->height >= 1024) {
+                                    s_mm_ok = true, mm.acnt = mm.need;
+                                    if (s_hc.log && s_hud_logged < 400 && !mm.prev) {
+                                        s_hud_logged++;
+                                        log("hud: minimap f%llu d%llu map %ux%u first %.1f %.1f", (unsigned long long)hfr, (unsigned long long)g_stats.total,
+                                            si->width, si->height, double(gx), double(gy));
+                                    }
+                                    break;
+                                }
                     const bool member = mm_fan || g_state.depth.depth_test || !s_mm_dt;
                     if (member) {
-                        hg = HUD_MAP;
+                        if (mm.prev || s_mm_ok) hg = HUD_MAP;
                     } else {
                         mm.run = 2, mm_ended_now = true;
                         if (s_hc.log && s_hud_logged < 400 && (hfr % 60) < 2) {
@@ -1554,7 +1563,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     HudGroup& h = s_hud[g];
                     const bool seq = g == HUD_BANNER && (h.run == 1 || (h.run == 0 && mm_ended_now));  // the card follows the minimap
                     const bool cont = seq || (g == HUD_PARTY && h.run == 1);
-                    if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2 || (g == HUD_BANNER && !seq && h.run == 0 && (mm.prev || mm.run == 1))) continue;
+                    if (g == HUD_MAP || (!h.prev && !seq) || h.run == 2 || (g == HUD_BANNER && !seq && h.run == 0 && (mm.prev || (mm.run == 1 && s_mm_ok)))) continue;
                     bool member = h.prev && hok && gx >= h.x0 && gx <= h.x1 && gy >= h.y0 && gy <= h.y1 &&
                                   (h.dt < 0 || (g_state.depth.depth_test ? 1 : 0) == h.dt);
                     if (cont && !g_state.depth.depth_test && (!hok || gx >= 600.0f)) member = true;
