@@ -70,7 +70,9 @@ void handle_close(uint32_t h) {
 // Mutex, condition variable and address waiters are woken one by one (wake()): one global condition variable woke
 // every waiting thread of the process on each signal (the engine's job system broadcasts all the time).
 void notify_all() {
-    if (g_sync_waiter_count.load(std::memory_order_relaxed) == 0) return;
+    // ui25: no early return on "no waiters". c8b4037 added one with a relaxed load. Several signallers (hle_vi vsync,
+    // hle_audio) set `signaled` without holding g_k, and on ARM that store and this load can be reordered against the
+    // waiter's own check + registration, so a wake-up can be lost and the waiting thread only wakes on a later signal.
     std::lock_guard lk(g_k);
     for (KThread* t : g_sync_waiters) t->cv.notify_one();
 }

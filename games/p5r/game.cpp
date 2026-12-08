@@ -135,6 +135,84 @@ void apply_native_aspect_patch(const LoadedModule& main) {
     log("p5r: native aspect patch applied at main+%llx (aspect %.4f = 16:9 x %.4f, %s write)",
         (unsigned long long)kOffset, double(aspect), double(k), used_rwx ? "RWX" : "RW fallback");
 }
+
+// NX_BOOT_SKIP=1: the boot logo task (main+cb61e0, a state machine) waits out its timers with the engine's timer step
+// (main+e4a020: *t += dt*step, clamped to the limit, returns t >= limit). Its nine calls become "return true", so every
+// logo wait ends at once and the machine runs its states one frame each. Each site is checked to be a bl to the step.
+void apply_boot_skip(const LoadedModule& main) {
+    static const uint64_t kSites[] = {0xcb62b4, 0xcb6378, 0xcb651c, 0xcb6550, 0xcb6790, 0xcb6908, 0xcb6954, 0xcb6980, 0xcb69c8};
+    constexpr uint64_t kStep = 0xe4a020;
+    int done = 0;
+    for (uint64_t off : kSites) {
+        if (!main.info || off + 4 > main.info->text_size) continue;
+        const uint64_t address = main.base + off;
+        const uint32_t insn = ld<uint32_t>(address);
+        const uint64_t target = off + (uint64_t(int64_t(int32_t(insn << 6) >> 6)) << 2);
+        if ((insn & 0xFC000000u) != 0x94000000u || target != kStep) {
+            log("p5r: boot skip: main+%llx is not the expected call (%08x)", (unsigned long long)off, insn);
+            continue;
+        }
+        const uint32_t patched = 0x52800020u;  // mov w0, #1
+        bool used_rwx = false;
+        if (nce::write_code_checked(address, &patched, sizeof patched, true, &used_rwx)) done++;
+    }
+    log("p5r: boot skip: %d of %zu logo timer waits cut", done, sizeof(kSites) / sizeof(kSites[0]));
+    // Logo task, state 14 (main+cb6848): waits for the three logo animations (calls to main+f64070 / main+df1b00, each followed by a
+    // tbz on their result at cb6880, cb68bc, cb68e8). The three branches become nops: the state goes on at once.
+    // Fade waits (main+ccbbc0 "the fade is done") in the logo task, at cb625c, cb62c0, cb62e0, cb6394, cb655c, cb69e4, cb69f4,
+    // become "true". Title task, state 2 (the intro animation, main+cc1e04): its "animation finished" call (main+dfcb20 at cc1eb8)
+    // becomes "true". Every site is checked against the instruction it should hold.
+    {
+        struct Site { uint64_t off; uint32_t want_mask, want; uint32_t patch; uint64_t target; const char* what; };
+        static const Site kSites2[] = {
+            {0xcb6880, 0xFFF8001Fu, 0x36000000u, 0xD503201Fu, 0, "logo animation 1"},
+            {0xcb68bc, 0xFFF8001Fu, 0x36000000u, 0xD503201Fu, 0, "logo animation 2"},
+            {0xcb68e8, 0xFFF8001Fu, 0x36000000u, 0xD503201Fu, 0, "logo animation 3"},
+            {0xcb625c, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb62c0, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb62e0, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb6394, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb655c, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb69e4, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcb69f4, 0xFC000000u, 0x94000000u, 0x52800020u, 0xccbbc0, "fade wait"},
+            {0xcc1eb8, 0xFC000000u, 0x94000000u, 0x52800020u, 0xdfcb20, "title intro animation"},
+        };
+        int cut = 0;
+        for (const Site& st : kSites2) {
+            if (!main.info || st.off + 4 > main.info->text_size) continue;
+            const uint64_t address = main.base + st.off;
+            const uint32_t insn = ld<uint32_t>(address);
+            bool match = (insn & st.want_mask) == st.want;
+            if (match && st.target) {
+                const uint64_t target = st.off + (uint64_t(int64_t(int32_t(insn << 6) >> 6)) << 2);
+                match = target == st.target;
+            }
+            if (!match) {
+                log("p5r: boot skip: main+%llx (%s) is not the expected instruction (%08x)", (unsigned long long)st.off, st.what, insn);
+                continue;
+            }
+            bool used_rwx = false;
+            if (nce::write_code_checked(address, &st.patch, sizeof st.patch, true, &used_rwx)) cut++;
+        }
+        log("p5r: boot skip: %d of %zu logo animation, fade and title intro waits cut", cut, sizeof(kSites2) / sizeof(kSites2[0]));
+    }
+    // The network question ("Thieves Guild ... Do you want to connect?") is the task GAME_SEQUENCE_NEWTORK, created by logo
+    // state 9 with a call to main+cb4300 at main+cb6320. The call becomes a nop: no task, so state 10's wait for it
+    // (main+cb5240 looks the task up by name and is true when it is missing) passes at once. The setting is left as it is.
+    {
+        constexpr uint64_t kCreate = 0xcb6320;
+        const uint64_t address = main.base + kCreate;
+        const uint32_t insn = ld<uint32_t>(address);
+        const uint64_t target = kCreate + (uint64_t(int64_t(int32_t(insn << 6) >> 6)) << 2);
+        if ((insn & 0xFC000000u) == 0x94000000u && target == 0xcb4300) {
+            const uint32_t nop = 0xD503201Fu;
+            bool used_rwx = false;
+            log("p5r: boot skip: network question %s", nce::write_code_checked(address, &nop, sizeof nop, true, &used_rwx) ? "cut" : "NOT cut (write failed)");
+        } else {
+            log("p5r: boot skip: main+cb6320 is not the expected call (%08x)", insn);
+        }
+    }
+}
 #endif
 constexpr double kTicks = 19.2e6;  // the system tick the engine times its frames with
 
@@ -432,6 +510,99 @@ struct MeshBoundsSlot {
     uint8_t static_streak = 0;
 };
 
+// NX_P5R_TRACE_BOOT=1: every task the game creates (main+fb8c70: x1 = name, x6 = proc) with the present count and the time,
+// to see what the boot and the title wait on. 600 lines at most. Independent of the frame interval hook.
+uint64_t g_task_create = 0;
+std::atomic<int> g_task_ptr_log{0};
+void task_create_hook(CPU& c) {
+    static std::atomic<int> n{0};
+    if (n.load() < 600) {
+        std::string name;
+        if (const uint64_t p = c.x[1])
+            for (int k = 0; k < 40; k++) {
+                const char ch = char(ld<uint8_t>(p + k));
+                if (!ch) break;
+                name += (ch >= 32 && ch < 127) ? ch : '?';
+            }
+        log("p5r: task created #%d %s proc=main+%llx from=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
+            (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)(c.x[30] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+    }
+    call(c, g_task_create);
+    if (c.x[0] && g_task_ptr_log.fetch_add(1) < 700) log("p5r: task ptr %llx", (unsigned long long)c.x[0]);
+}
+
+// NX_P5R_TRACE_BOOT=1 also logs the state word (task data +4, data = task +0x48) of the boot tasks LOGO_DRAW (main+cb61e0),
+// GAME_SEQUENCE (main+cb3c40) and TITLE_DRAW (main+cc0ef0) whenever it changes, with the present count and the time.
+uint64_t g_title_data = 0;
+void state_probe(CPU& c, const char* name, uint64_t orig, uint32_t& last0, uint32_t& last1) {
+    const uint64_t data = ld<uint64_t>(c.x[0] + 0x48);
+    if (data) {
+        const uint32_t w0 = ld<uint32_t>(data), w1 = ld<uint32_t>(data + 4);
+        if (w0 != last0 || w1 != last1) {
+            last0 = w0, last1 = w1;
+            log("p5r: %s state %u (word0 %u) present=%llu t=%.2f s", name, w1, w0, (unsigned long long)g_frame.load(),
+                double(plat::monotonic_ns()) / 1e9);
+        }
+    }
+    call(c, orig);
+}
+uint64_t g_logo_proc = 0, g_seq_proc = 0, g_title_proc = 0;
+void logo_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "LOGO_DRAW", g_logo_proc, a, b); }
+void seq_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "GAME_SEQUENCE", g_seq_proc, a, b); }
+void title_probe(CPU& c) { g_title_data = ld<uint64_t>(c.x[0] + 0x48); static uint32_t a = ~0u, b = ~0u; state_probe(c, "TITLE_DRAW", g_title_proc, a, b); }
+
+// NX_P5R_TRACE_BOOT=1: logs, about once per 30 calls, the animation channel check main+f64070 when called from TITLE_DRAW state 2
+// (return main+cc1f08): channel current frame, end frame, and the result.
+uint64_t g_anim_ended = 0;
+void anim_end_probe(CPU& c) {
+    static uint32_t n = 0;
+    const uint64_t obj = c.x[0], lr = c.x[30];
+    const uint32_t idx = uint32_t(c.x[1]);
+    call(c, g_anim_ended);
+    if (g_main_base && (lr == g_main_base + 0xcc1f08 || lr == g_main_base + 0xcc2450) && (n++ % 15) == 0) {
+        const uint64_t ch = obj + uint64_t(idx) * 0x50;
+        const uint16_t sel = ld<uint16_t>(ch + 0x66);
+        const uint16_t k = ld<uint16_t>(ch + 0x24 + (uint64_t(sel) << 4));
+        const uint64_t tab = ld<uint64_t>(obj + 8);
+        float cur = ld<float>(tab + uint64_t(k) * 32 + 4), end = 0;
+        const uint64_t a = ld<uint64_t>(tab + uint64_t(k) * 32 + 8);
+        if (a) end = ld<float>(a + 4);
+        {
+            // TITLE_RES_PROC (main+cc0330) state 3 waits until each of these resource objects has bit0 of the byte at +0x10 set
+            const uint64_t gp2 = ld<uint64_t>(g_main_base + 0x22c8af0);
+            const uint64_t q2 = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
+            static const uint32_t offs[] = {0x58, 0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8};
+            if (q2 && ld<uint16_t>(q2 + 2) == 3)
+                for (uint32_t o : offs) {
+                    const uint64_t ob = ld<uint64_t>(q2 + o);
+                    if (ob && !(ld<uint8_t>(ob + 0x10) & 1))
+                        log("p5r: res pending +%x obj=%llx q0=%llx q8=%llx q10=%llx q18=%llx q20=%llx q28=%llx", o, (unsigned long long)ob,
+                            (unsigned long long)ld<uint64_t>(ob), (unsigned long long)ld<uint64_t>(ob + 8), (unsigned long long)ld<uint64_t>(ob + 0x10),
+                            (unsigned long long)ld<uint64_t>(ob + 0x18), (unsigned long long)ld<uint64_t>(ob + 0x20), (unsigned long long)ld<uint64_t>(ob + 0x28));
+                }
+        }
+        {
+            const uint64_t gp = ld<uint64_t>(g_main_base + 0x22c8af0);
+            const uint64_t q = gp ? ld<uint64_t>(gp + 0x48) : 0;
+            log("p5r: title gate task %llx: counter=%d flags=%04x state=%u", (unsigned long long)gp, g_title_data ? int(ld<int16_t>(g_title_data + 0x138)) : -1,
+                q ? unsigned(ld<uint16_t>(q)) : 0u, q ? unsigned(ld<uint16_t>(q + 2)) : 0u);
+        }
+        log("p5r: title anim(%s) idx=%u sel=%u slot=%u cur=%.2f end=%.2f spd=%.3f ended=%u present=%llu t=%.2f s", lr == g_main_base + 0xcc2450 ? "242c" : "1f04", idx, sel, k, cur, end,
+            a ? ld<float>(a + 0x40) : 0.f, unsigned(c.x[0] & 1), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+    }
+}
+
+// ui21: logs every change of the fade-finished result (main+ccbbc0) and the anim-done result (main+dfcb20) seen by TITLE_DRAW state 2.
+uint64_t g_fade_fn = 0, g_adone_fn = 0;
+void fade_probe(CPU& c) {
+    static int last = -1;
+    const uint64_t lr = c.x[30];
+    call(c, g_fade_fn);
+    if (g_main_base && lr == g_main_base + 0xcc1e7c && int(c.x[0] & 1) != last) {
+        last = int(c.x[0] & 1);
+        log("p5r: title fade-finished=%d present=%llu t=%.2f s", last, (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+    }
+}
 void interval_setter_hook(CPU& c) {
     scan_tasks();
     const uint64_t period = game_clock();
@@ -790,6 +961,21 @@ void game::after_init() {
     if (m && aspect_20_9 && aspect_20_9[0] == '1')
         apply_native_aspect_patch(*m);
 #endif
+#if NX_NCE
+    if (m && std::getenv("NX_BOOT_SKIP") && std::getenv("NX_BOOT_SKIP")[0] == '1') apply_boot_skip(*m);
+#endif
+    if (m && std::getenv("NX_P5R_TRACE_BOOT") && std::getenv("NX_P5R_TRACE_BOOT")[0] == '1') {
+        g_main_base = m->base;
+        g_fade_fn = hook_function(m->base + 0xccbbc0, fade_probe);
+        g_anim_ended = hook_function(m->base + 0xf64070, anim_end_probe);
+        log("p5r: anim end probe %d", g_anim_ended != 0);
+        g_logo_proc = hook_function(m->base + 0xcb61e0, logo_probe);
+        g_seq_proc = hook_function(m->base + 0xcb3c40, seq_probe);
+        g_title_proc = hook_function(m->base + 0xcc0ef0, title_probe);
+        log("p5r: state probes: logo %d, sequence %d, title %d", g_logo_proc != 0, g_seq_proc != 0, g_title_proc != 0);
+        if ((g_task_create = hook_function(m->base + 0xfb8c70, task_create_hook))) log("p5r: task creation trace on");
+        else log("p5r: task creation trace: the hook could not be installed");
+    }
     if (m && (g_interval_setter = hook_function(m->base + 0x1048ee0, interval_setter_hook))) {
         g_main_base = m->base;
         const char* dc = std::getenv("NX_P5R_DIST_CULL");

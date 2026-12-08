@@ -155,6 +155,7 @@ struct Decoder {
     std::deque<std::pair<int64_t, uint32_t>> pending;  // black frames made with every output slot busy
     std::vector<uint8_t> frames[kMaxOutputs];              // a slot's decoded picture (tight NV12); empty: black
     bool started = false, format_sent = false;
+    bool skip = false, skip_eos = false;  // NX_SKIP_MOVIES: this film is cut short at its first frame
     uint64_t frames_in = 0, frames_out = 0, decoded = 0;
     // Per-window counts for the movie: line (pump thread, every 2 s while the decoder runs).
     struct Stats {
@@ -687,6 +688,15 @@ void DecoderStart(CPU& c) {
             d->reset_queues();
             d->started = true;
             input_event = d->events[kInputAvailable];
+            {
+                // NX_SKIP_MOVIES=<n>: the first n films the game starts (the boot logos and opening) end at once: the game gets
+                // an end-of-stream picture for the first frame it sends and nothing after, so it moves on without playing them.
+                static const int s_skip = std::getenv("NX_SKIP_MOVIES") ? std::atoi(std::getenv("NX_SKIP_MOVIES")) : 0;
+                static int s_started = 0;
+                d->skip = s_started++ < s_skip;
+                d->skip_eos = false;
+                if (d->skip) log("movie: film %d skipped (NX_SKIP_MOVIES=%d) at present %llu", s_started, s_skip, (unsigned long long)g_frame.load());
+            }
 #if defined(__ANDROID__)
             if (d->codec && AMediaCodec_start(d->codec) != AMEDIA_OK) {
                 log("movie: the VP9 decoder did not start: black frames");
@@ -775,6 +785,10 @@ void DecoderSendInputBufferForDecode(CPU& c) {
         if (d->frames_in++ == 0)
             log("movie: first input frame, %d bytes, pts %lld, flags %#x", int(c.x[3]), (long long)pts, flags);
         bool output = true;
+        if (d->skip) {
+            output = !d->skip_eos;
+            if (!d->skip_eos) d->skip_eos = true, d->emit(pts, kEndOfStream);
+        } else
 #if defined(__ANDROID__)
         if (d->codec) {
             // The bytes are the game's (its input buffer goes back at once): copied for the codec. A picture usually

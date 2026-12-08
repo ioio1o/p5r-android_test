@@ -1705,9 +1705,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     }
     // Minimap (palace, Mementos, city). NX_UW_HUD_MINIMAP_DX / NX_UW_HUD_MINIMAP_DY move it by that many pixels of the 1920x1080
     // UI space (right / down positive); both unset or 0 = untouched, and nothing below runs. The minimap is one unbroken run
-    // of UI-pass draws: it starts at its 432-vertex circle mesh (the mask the game writes into the depth buffer, 355 px wide in
-    // every palace, Mementos and city dump) and goes on until the first draw without depth test after the depth-tested map
-    // content (the location card, which follows it, is drawn without). Full-screen quads inside the run (depth resets) stay.
+    // of UI-pass draws. It starts at its 432-vertex circle mesh when that mesh has a real size (in battle, menus and cutscenes
+    // the game still draws the mesh, but collapsed to a point at the minimap's centre, and that is not the minimap) and goes on
+    // until the first draw without depth test after the depth-tested map content (the location card, which follows it, is drawn
+    // without). Full-screen quads inside the run (depth resets) stay where they are.
     {
         static const float s_mm_dx = std::getenv("NX_UW_HUD_MINIMAP_DX") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DX"))) : 0.0f;
         static const float s_mm_dy = std::getenv("NX_UW_HUD_MINIMAP_DY") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DY"))) : 0.0f;
@@ -1721,38 +1722,45 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (mm_frame != mm_now) mm_frame = mm_now, mm_active = false, mm_seen_depth = false;
                 const uint64_t mm_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool mm_depth = g_state.depth.depth_test != 0;
-                if (!mm_active && mm_count == 432 && vs->hash.compare(0, 8, "6b3a35b4") == 0) mm_active = true;
+                // Bounding box (UI units) of the first attribute over this draw's vertices; false if it cannot be read.
+                auto mm_box = [&](uint64_t n, float* b) -> bool {
+                    if (n == 0 || n > 512 || g_state.attribs.empty() || g_state.streams.empty()) return false;
+                    const VertexAttrib& va = g_state.attribs[0];
+                    const VkFormat vf = vk_vertex_format(va.format);
+                    if (!(vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) ||
+                        va.stream >= g_state.streams.size() || va.stream >= 16)
+                        return false;
+                    const Range& vb = g_state.vertex_buffers[va.stream];
+                    const uint32_t stride = g_state.streams[va.stream].stride;
+                    const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                    const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                    const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                    if (!base || (indexed && !(ib && isz && isz <= 4))) return false;
+                    b[0] = b[1] = 1e30f, b[2] = b[3] = -1e30f;
+                    for (uint64_t k = 0; k < n; k++) {
+                        uint32_t vi = 0;
+                        if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                        else vi = uint32_t(c.i[0] + int32_t(k));
+                        const uint64_t off = uint64_t(vi) * stride + va.offset;
+                        if (off + 8 > vb.size) return false;
+                        float xy[2];
+                        std::memcpy(xy, base + off, 8);
+                        if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) return false;
+                        b[0] = std::min(b[0], xy[0]), b[2] = std::max(b[2], xy[0]), b[1] = std::min(b[1], xy[1]), b[3] = std::max(b[3], xy[1]);
+                    }
+                    return true;
+                };
+                if (!mm_active && mm_count == 432 && vs->hash.compare(0, 8, "6b3a35b4") == 0) {
+                    float b[4];
+                    if (mm_box(432, b) && b[2] - b[0] >= 100.0f && b[3] - b[1] >= 100.0f) mm_active = true;
+                }
                 if (mm_active && mm_seen_depth && !mm_depth) mm_active = false;
                 if (mm_active) {
                     if (mm_depth) mm_seen_depth = true;
                     bool full_screen = false;
-                    if (mm_count == 4 && !g_state.attribs.empty() && !g_state.streams.empty()) {
-                        const VertexAttrib& va = g_state.attribs[0];
-                        const VkFormat vf = vk_vertex_format(va.format);
-                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
-                            va.stream < g_state.streams.size() && va.stream < 16) {
-                            const Range& vb = g_state.vertex_buffers[va.stream];
-                            const uint32_t stride = g_state.streams[va.stream].stride;
-                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
-                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
-                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
-                            if (base && (!indexed || (ib && isz && isz <= 4))) {
-                                float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-                                bool ok = true;
-                                for (uint64_t k = 0; k < 4; k++) {
-                                    uint32_t vi = 0;
-                                    if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
-                                    else vi = uint32_t(c.i[0] + int32_t(k));
-                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
-                                    if (off + 8 > vb.size) { ok = false; break; }
-                                    float xy[2];
-                                    std::memcpy(xy, base + off, 8);
-                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
-                                    x0 = std::min(x0, xy[0]), x1 = std::max(x1, xy[0]), y0 = std::min(y0, xy[1]), y1 = std::max(y1, xy[1]);
-                                }
-                                full_screen = ok && (x1 - x0) >= 1800.0f && (y1 - y0) >= 1000.0f;
-                            }
-                        }
+                    if (mm_count == 4) {
+                        float b[4];
+                        full_screen = mm_box(4, b) && (b[2] - b[0]) >= 1800.0f && (b[3] - b[1]) >= 1000.0f;
                     }
                     if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy;
                 }
@@ -1764,6 +1772,51 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // into the centred 16:9 block) sit at guest x + (W - 1920) / 2. Each word and icon is moved, unscaled, by the difference
     // so it lands in its wedge: dx = (k - 1) * (centre x - 960). Only the quads of the wheel's area (768x768 words/frames and
     // their ~240x240 button glyphs) drawn while the wedge mesh is on screen. NX_UW_WHEEL=0 turns this off.
+    // The confirmation dialog over the wheel ("Guard?" / A / B / YES / NO). The game lays its black frame, YES/NO and the A/B
+    // icons out around the acting character's position projected with the widened aspect, so in the 16:9 block they sit
+    // (k - 1) * (x - 960) off from where the character is: the same rule as for the wheel, applied to the whole dialog as one
+    // rigid group from the first big shape's centre (the 291-vertex shadow, drawn first). The dialog's text sprites (4 vertices
+    // each) are laid out from the screen and stay. It starts at the first 6b3a35b4 mesh of 100+ vertices that follows a corrected
+    // wheel quad in the frame, and takes every such mesh and the A/B quads (below) after it. NX_UW_WHEEL=0 turns this off too.
+    static thread_local uint64_t uw_wheel_seen_frame = ~0ull, uw_dlg_frame = ~0ull;
+    static thread_local float uw_dlg_dx = 0.0f;
+    if (g_uw_wide && vs->hash.compare(0, 8, "6b3a35b4") == 0 && t.color_count && t.colors[0] &&
+        !(std::getenv("NX_UW_WHEEL") && std::getenv("NX_UW_WHEEL")[0] == '0') && (indexed ? c.i[0] : c.i[1]) >= 90) {  // ui19: the white outline is 93 vertices
+        const GpuImage* dlg_img = image_of(t.colors[0]);
+        const uint64_t dlg_now = g_frame.load();
+        if (dlg_img && dlg_img->ui_final) {
+            if (uw_dlg_frame != dlg_now && uw_wheel_seen_frame == dlg_now && (indexed ? c.i[0] : c.i[1]) >= 100) {
+                const uint64_t n = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                const VertexAttrib* va = g_state.attribs.empty() ? nullptr : &g_state.attribs[0];
+                const VkFormat vf = va ? vk_vertex_format(va->format) : VK_FORMAT_UNDEFINED;
+                if (n <= 512 && va && !g_state.streams.empty() && va->stream < g_state.streams.size() && va->stream < 16 &&
+                    (vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT)) {
+                    const Range& vb = g_state.vertex_buffers[va->stream];
+                    const uint32_t stride = g_state.streams[va->stream].stride;
+                    const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                    const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                    const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                    if (base && (!indexed || (ib && isz && isz <= 4))) {
+                        float x0 = 1e30f, x1 = -1e30f;
+                        bool ok = true;
+                        for (uint64_t k = 0; k < n && ok; k++) {
+                            uint32_t vi = 0;
+                            if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                            else vi = uint32_t(c.i[0] + int32_t(k));
+                            const uint64_t off = uint64_t(vi) * stride + va->offset;
+                            float xy[2];
+                            if (off + 8 > vb.size) { ok = false; break; }
+                            std::memcpy(xy, base + off, 8);
+                            if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                            x0 = std::min(x0, xy[0]), x1 = std::max(x1, xy[0]);
+                        }
+                        if (ok) uw_dlg_frame = dlg_now, uw_dlg_dx = (uw_factor() - 1.0f) * (0.5f * (x0 + x1) - 960.0f);
+                    }
+                }
+            }
+            if (uw_dlg_frame == dlg_now) vp.x += uw_dlg_dx;
+        }
+    }
     if (g_uw_wide && g_state.has_viewport && vs->hash.compare(0, 8, "b507e7ed") == 0 && t.color_count && t.colors[0]) {
         static const bool s_wheel_on = !(std::getenv("NX_UW_WHEEL") && std::getenv("NX_UW_WHEEL")[0] == '0');
         const GpuImage* ui_img = image_of(t.colors[0]);
@@ -1812,7 +1865,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         for (const WheelGroup& g : uw_wheel_groups)
                             if (g.icon == icon && std::hypot(g.cx - cx, g.cy - cy) <= reach) { dx = g.dx, found = true; break; }
                         if (!found) uw_wheel_groups.push_back({cx, cy, dx, icon});
+                        if (uw_dlg_frame == dfr) dx = uw_dlg_dx;  // the dialog's A/B icons move with the dialog
                         vp.x += dx;
+                        uw_wheel_seen_frame = dfr;
                     }
                 }
             }
