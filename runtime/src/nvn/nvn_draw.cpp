@@ -1399,6 +1399,20 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // whole target: the captured screen it carries then lands 1:1 and its black layer fills the sides.
             if (uw_widen_mesh) key.uw_x = uw_factor();
         }
+        // Battle command wheel: its black/red wedges and slashes are 3D meshes (vertex shader 9ef0e84f, positions in model
+        // space) drawn by the game's own projection into the widened non-UI target, so they stretched 1.25x across it while
+        // the words and icons (UI pass) sit in the squeezed 16:9 block. They are squeezed like the UI.
+        // NX_UW_SQUEEZE_VS = list of vertex-shader hash prefixes to squeeze (empty = off).
+        if (g_uw_wide && key.uw_x == 0.0f) {
+            static const std::string s_sqvs = std::getenv("NX_UW_SQUEEZE_VS") ? std::getenv("NX_UW_SQUEEZE_VS") : "9ef0e84f";
+            size_t from = 0;
+            while (from < s_sqvs.size()) {
+                size_t to = s_sqvs.find(',', from);
+                if (to == std::string::npos) to = s_sqvs.size();
+                if (to > from && vs->hash.compare(0, to - from, s_sqvs, from, to - from) == 0) key.uw_x = 1.0f / uw_factor();
+                from = to + 1;
+            }
+        }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         {   // ui_dump trigger: create the file  <storage>/Persona 5 Royal/p5r/ui_dump  and every time it is touched (its modification time
             // changes) two frames of draws into the UI target are written to the log ("uidump ...").
