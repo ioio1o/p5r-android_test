@@ -1712,7 +1712,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         const GpuImage* ui_img = image_of(t.colors[0]);
         const uint64_t dfr = g_frame.load(), wf = s_uw_wheel_frame.load();
         const uint64_t wcount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
-        if (s_wheel_on && ui_img && ui_img->ui_final && wf != ~0ull && dfr - wf <= 1 && wcount == 6 &&
+        if (s_wheel_on && ui_img && ui_img->ui_final && wf != ~0ull && dfr - wf <= 12 && wcount == 6 &&
             !g_state.attribs.empty() && !g_state.streams.empty() && !g_textures.resolved.empty() && g_textures.resolved[0].texture) {
             const GpuImage* si = image_of(g_textures.resolved[0].texture);
             const bool sq_tex = si && si->width == si->height && (si->width == 768 || (si->width >= 200 && si->width <= 260));
@@ -1740,7 +1740,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         x0 = std::min(x0, xy[0]), x1 = std::max(x1, xy[0]), y0 = std::min(y0, xy[1]), y1 = std::max(y1, xy[1]);
                     }
                     // The wheel's area (the Baton Pass wedge reaches further up and right than the other five).
-                    if (ok && x0 >= 200.0f && x1 <= 1400.0f && y0 >= 250.0f && y1 <= 1000.0f) {
+                    if (ok && x0 >= 200.0f && x1 <= 1400.0f && y0 >= 250.0f && y0 <= 990.0f) {
                         // A word and its subtitle (and a frame and its glyph) are one rigid group laid out along the wedge's slant:
                         // they all get the shift of the first piece drawn near them, or the pair slides apart (GUARD / Defend Yourself).
                         struct WheelGroup { float cx, cy, dx; bool icon; };
