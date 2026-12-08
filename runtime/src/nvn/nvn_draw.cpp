@@ -12,6 +12,7 @@
 #include <string>
 #include <cstring>
 #include <set>
+#include <vector>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -808,6 +809,8 @@ inline void effective_draw_state_overrides(const Targets& t, bool tex_empty, Ble
     }
 }
 
+static std::atomic<uint64_t> s_uw_wheel_frame{~0ull};  // frame of the last battle-wheel wedge draw (NX_ULTRAWIDE)
+
 void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc, const Targets& t, uint32_t mode,
                  bool indexed, bool tex_empty) {
     Bound& b = g_bound;
@@ -1297,6 +1300,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             const GpuImage* ui_img = image_of(t.colors[0]);
             uw_ui_target = ui_img && ui_img->ui_final;
         }
+        if (g_uw_wide && vs->hash.compare(0, 8, "9ef0e84f") == 0) s_uw_wheel_frame.store(g_frame.load());
         const bool ui_pick = !s_uw_cam_patch || uw_ui_target || (s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : !g_state.depth.depth_test);
         bool uw_fq = false, uw_sw = false, uw_bb_ok = false;
         float uw_bb[4] = {0, 0, 0, 0};
@@ -1398,20 +1402,6 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // is built from a 2400x1080 target: x scaled by 0.8). It is a full-screen effect, so it is widened back to the
             // whole target: the captured screen it carries then lands 1:1 and its black layer fills the sides.
             if (uw_widen_mesh) key.uw_x = uw_factor();
-        }
-        // Battle command wheel: its black/red wedges and slashes are 3D meshes (vertex shader 9ef0e84f, positions in model
-        // space) drawn by the game's own projection into the widened non-UI target, so they stretched 1.25x across it while
-        // the words and icons (UI pass) sit in the squeezed 16:9 block. They are squeezed like the UI.
-        // NX_UW_SQUEEZE_VS = list of vertex-shader hash prefixes to squeeze (empty = off).
-        if (g_uw_wide && key.uw_x == 0.0f) {
-            static const std::string s_sqvs = std::getenv("NX_UW_SQUEEZE_VS") ? std::getenv("NX_UW_SQUEEZE_VS") : "9ef0e84f";
-            size_t from = 0;
-            while (from < s_sqvs.size()) {
-                size_t to = s_sqvs.find(',', from);
-                if (to == std::string::npos) to = s_sqvs.size();
-                if (to > from && vs->hash.compare(0, to - from, s_sqvs, from, to - from) == 0) key.uw_x = 1.0f / uw_factor();
-                from = to + 1;
-            }
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         {   // ui_dump trigger: create the file  <storage>/Persona 5 Royal/p5r/ui_dump  and every time it is touched (its modification time
@@ -1711,6 +1701,65 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     if (exp_draw && s_exp3d == 3) {
         vp.x *= 0.75f, vp.y *= 0.75f, vp.width *= 0.75f, vp.height *= 0.75f;
         sc = {{sc.offset.x * 3 / 4, sc.offset.y * 3 / 4}, {sc.extent.width * 3 / 4, sc.extent.height * 3 / 4}};
+    }
+    // Battle command wheel. Its black/red wedges are 3D meshes the game projects itself, so across the widened target they
+    // keep the 16:9 layout stretched by k (screen x = k * guest x), while the words and the button icons (UI pass, squeezed
+    // into the centred 16:9 block) sit at guest x + (W - 1920) / 2. Each word and icon is moved, unscaled, by the difference
+    // so it lands in its wedge: dx = (k - 1) * (centre x - 960). Only the quads of the wheel's area (768x768 words/frames and
+    // their ~240x240 button glyphs) drawn while the wedge mesh is on screen. NX_UW_WHEEL=0 turns this off.
+    if (g_uw_wide && g_state.has_viewport && vs->hash.compare(0, 8, "b507e7ed") == 0 && t.color_count && t.colors[0]) {
+        static const bool s_wheel_on = !(std::getenv("NX_UW_WHEEL") && std::getenv("NX_UW_WHEEL")[0] == '0');
+        const GpuImage* ui_img = image_of(t.colors[0]);
+        const uint64_t dfr = g_frame.load(), wf = s_uw_wheel_frame.load();
+        const uint64_t wcount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+        if (s_wheel_on && ui_img && ui_img->ui_final && wf != ~0ull && dfr - wf <= 1 && wcount == 6 &&
+            !g_state.attribs.empty() && !g_state.streams.empty() && !g_textures.resolved.empty() && g_textures.resolved[0].texture) {
+            const GpuImage* si = image_of(g_textures.resolved[0].texture);
+            const bool sq_tex = si && si->width == si->height && (si->width == 768 || (si->width >= 200 && si->width <= 260));
+            const VertexAttrib& va = g_state.attribs[0];
+            const VkFormat vf = vk_vertex_format(va.format);
+            if (sq_tex && (vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                va.stream < g_state.streams.size() && va.stream < 16) {
+                const Range& vb = g_state.vertex_buffers[va.stream];
+                const uint32_t stride = g_state.streams[va.stream].stride;
+                const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                if (base && (!indexed || (ib && isz && isz <= 4))) {
+                    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+                    bool ok = true;
+                    for (uint64_t k = 0; k < 6; k++) {
+                        uint32_t vi = 0;
+                        if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                        else vi = uint32_t(c.i[0] + int32_t(k));
+                        const uint64_t off = uint64_t(vi) * stride + va.offset;
+                        if (off + 8 > vb.size) { ok = false; break; }
+                        float xy[2];
+                        std::memcpy(xy, base + off, 8);
+                        if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                        x0 = std::min(x0, xy[0]), x1 = std::max(x1, xy[0]), y0 = std::min(y0, xy[1]), y1 = std::max(y1, xy[1]);
+                    }
+                    // The wheel's area (the Baton Pass wedge reaches further up and right than the other five).
+                    if (ok && x0 >= 200.0f && x1 <= 1400.0f && y0 >= 250.0f && y1 <= 1000.0f) {
+                        // A word and its subtitle (and a frame and its glyph) are one rigid group laid out along the wedge's slant:
+                        // they all get the shift of the first piece drawn near them, or the pair slides apart (GUARD / Defend Yourself).
+                        struct WheelGroup { float cx, cy, dx; bool icon; };
+                        static thread_local std::vector<WheelGroup> uw_wheel_groups;
+                        static thread_local uint64_t uw_wheel_groups_frame = ~0ull;
+                        if (uw_wheel_groups_frame != dfr) uw_wheel_groups.clear(), uw_wheel_groups_frame = dfr;
+                        const float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
+                        const bool icon = (x1 - x0) < 100.0f && (y1 - y0) < 100.0f;
+                        const float reach = icon ? 25.0f : 65.0f;
+                        float dx = (uw_factor() - 1.0f) * (cx - 960.0f);
+                        bool found = false;
+                        for (const WheelGroup& g : uw_wheel_groups)
+                            if (g.icon == icon && std::hypot(g.cx - cx, g.cy - cy) <= reach) { dx = g.dx, found = true; break; }
+                        if (!found) uw_wheel_groups.push_back({cx, cy, dx, icon});
+                        vp.x += dx;
+                    }
+                }
+            }
+        }
     }
     vp.y += vp.height, vp.height = -vp.height;
     set_dynamic(cb, vp, sc, tt, mode, indexed, tex_empty);
