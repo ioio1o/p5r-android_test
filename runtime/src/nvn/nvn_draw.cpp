@@ -1703,6 +1703,62 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         vp.x *= 0.75f, vp.y *= 0.75f, vp.width *= 0.75f, vp.height *= 0.75f;
         sc = {{sc.offset.x * 3 / 4, sc.offset.y * 3 / 4}, {sc.extent.width * 3 / 4, sc.extent.height * 3 / 4}};
     }
+    // Minimap (palace, Mementos, city). NX_UW_HUD_MINIMAP_DX / NX_UW_HUD_MINIMAP_DY move it by that many pixels of the 1920x1080
+    // UI space (right / down positive); both unset or 0 = untouched, and nothing below runs. The minimap is one unbroken run
+    // of UI-pass draws: it starts at its 432-vertex circle mesh (the mask the game writes into the depth buffer, 355 px wide in
+    // every palace, Mementos and city dump) and goes on until the first draw without depth test after the depth-tested map
+    // content (the location card, which follows it, is drawn without). Full-screen quads inside the run (depth resets) stay.
+    {
+        static const float s_mm_dx = std::getenv("NX_UW_HUD_MINIMAP_DX") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DX"))) : 0.0f;
+        static const float s_mm_dy = std::getenv("NX_UW_HUD_MINIMAP_DY") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DY"))) : 0.0f;
+        if (g_uw_wide && (s_mm_dx != 0.0f || s_mm_dy != 0.0f) && t.color_count && t.colors[0] &&
+            (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
+            const GpuImage* mm_img = image_of(t.colors[0]);
+            if (mm_img && mm_img->ui_final) {
+                static thread_local uint64_t mm_frame = ~0ull;
+                static thread_local bool mm_active = false, mm_seen_depth = false;
+                const uint64_t mm_now = g_frame.load();
+                if (mm_frame != mm_now) mm_frame = mm_now, mm_active = false, mm_seen_depth = false;
+                const uint64_t mm_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                const bool mm_depth = g_state.depth.depth_test != 0;
+                if (!mm_active && mm_count == 432 && vs->hash.compare(0, 8, "6b3a35b4") == 0) mm_active = true;
+                if (mm_active && mm_seen_depth && !mm_depth) mm_active = false;
+                if (mm_active) {
+                    if (mm_depth) mm_seen_depth = true;
+                    bool full_screen = false;
+                    if (mm_count == 4 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                        const VertexAttrib& va = g_state.attribs[0];
+                        const VkFormat vf = vk_vertex_format(va.format);
+                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                            va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint32_t stride = g_state.streams[va.stream].stride;
+                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                            if (base && (!indexed || (ib && isz && isz <= 4))) {
+                                float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+                                bool ok = true;
+                                for (uint64_t k = 0; k < 4; k++) {
+                                    uint32_t vi = 0;
+                                    if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                                    else vi = uint32_t(c.i[0] + int32_t(k));
+                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                    if (off + 8 > vb.size) { ok = false; break; }
+                                    float xy[2];
+                                    std::memcpy(xy, base + off, 8);
+                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                                    x0 = std::min(x0, xy[0]), x1 = std::max(x1, xy[0]), y0 = std::min(y0, xy[1]), y1 = std::max(y1, xy[1]);
+                                }
+                                full_screen = ok && (x1 - x0) >= 1800.0f && (y1 - y0) >= 1000.0f;
+                            }
+                        }
+                    }
+                    if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy;
+                }
+            }
+        }
+    }
     // Battle command wheel. Its black/red wedges are 3D meshes the game projects itself, so across the widened target they
     // keep the 16:9 layout stretched by k (screen x = k * guest x), while the words and the button icons (UI pass, squeezed
     // into the centred 16:9 block) sit at guest x + (W - 1920) / 2. Each word and icon is moved, unscaled, by the difference
