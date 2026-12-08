@@ -12,6 +12,8 @@
 #include <string>
 #include <cstring>
 #include <set>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include "nvn_draw_state.h"
 #include "nvn_ultrawide.h"
@@ -1398,6 +1400,74 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (uw_widen_mesh) key.uw_x = uw_factor();
         }
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
+        {   // ui_dump trigger: create the file  <storage>/Persona 5 Royal/p5r/ui_dump  and every time it is touched (its modification time
+            // changes) two frames of draws into the UI target are written to the log ("uidump ...").
+            static uint64_t s_dump_check = 0, s_dump_frame = ~0ull;
+            static long long s_dump_mtime = -1;  // -1: not looked at yet
+            static bool s_dump_done = true;
+            const uint64_t dfr = g_frame.load();
+            // uidump all targets: every draw of the frame, whatever its target (the UI pass, the world pass, ...)
+            if (dfr >= s_dump_check + 20) {
+                s_dump_check = dfr;
+                static const char* s_dump_path = std::getenv("NX_UI_DUMP_FILE") ? std::getenv("NX_UI_DUMP_FILE") : "/storage/emulated/0/Persona 5 Royal/p5r/ui_dump";
+                struct stat sb;
+                const long long mt = ::stat(s_dump_path, &sb) == 0 ? (long long)sb.st_mtime * 1000000000ll + (long long)sb.st_mtim.tv_nsec : 0;
+                if (s_dump_mtime < 0) s_dump_mtime = mt;  // what is there at the start does not count
+                else if (mt != s_dump_mtime && mt != 0 && s_dump_done) {
+                    s_dump_frame = dfr + 1, s_dump_done = false, s_dump_mtime = mt;
+                    log("uidump: touched at frame %llu, dumping frame %llu", (unsigned long long)dfr, (unsigned long long)(dfr + 1));
+                }
+                if (s_dump_done) s_dump_mtime = mt;
+            }
+            if (!s_dump_done && dfr == s_dump_frame) {
+                const uint64_t ncount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f, fx = 0, fy = 0;
+                bool have = false;
+                if (!g_state.attribs.empty() && !g_state.streams.empty()) {
+                    const VertexAttrib& va = g_state.attribs[0];
+                    const VkFormat vf = vk_vertex_format(va.format);
+                    if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) && va.stream < g_state.streams.size() && va.stream < 16) {
+                        const Range& vb = g_state.vertex_buffers[va.stream];
+                        const uint32_t stride = g_state.streams[va.stream].stride;
+                        const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                        const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                        const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                        if (base && (!indexed || (ib && isz && isz <= 4)))
+                            for (uint64_t k = 0; k < ncount && k < 600; k++) {
+                                uint32_t vi = 0;
+                                if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                                else vi = uint32_t(c.i[0] + int32_t(k));
+                                const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                if (off + 8 > vb.size) break;
+                                float xy[2];
+                                std::memcpy(xy, base + off, 8);
+                                if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) continue;
+                                if (!have) fx = xy[0], fy = xy[1];
+                                have = true;
+                                bx0 = std::min(bx0, xy[0]), bx1 = std::max(bx1, xy[0]), by0 = std::min(by0, xy[1]), by1 = std::max(by1, xy[1]);
+                            }
+                    }
+                }
+                const GpuImage* dti = t.color_count && t.colors[0] ? image_of(t.colors[0]) : nullptr;
+                std::string smp;
+                for (const ResolvedTexture& r : g_textures.resolved) {
+                    GpuImage* si = r.texture ? image_of(r.texture) : nullptr;
+                    char tb[64];
+                    std::snprintf(tb, sizeof tb, " %ux%u%s#%llx", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", (unsigned long long)(r.texture >> 4) & 0xffffff);
+                    smp += tb;
+                }
+                log("uidump f%llu d%llu t%ux%u%s vs %.8s fs %.8s %s n %llu inst %d dt %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d first %.1f %.1f box %.1f %.1f %.1f %.1f smp%s",
+                    (unsigned long long)dfr, (unsigned long long)g_stats.total, dti ? dti->width : 0, dti ? dti->height : 0, uw_ui_target ? "U" : "", vs->hash.c_str(),
+                    fs ? fs->hash.c_str() : "-", indexed ? "idx" : "arr",
+                    (unsigned long long)ncount, indexed ? c.i[3] : c.i[3], g_state.depth.depth_test, g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0,
+                    uw_sw ? 1 : 0, g_state.viewport[0], g_state.viewport[1], g_state.viewport[2], g_state.viewport[3],
+                    g_state.has_scissor ? g_state.scissor[0] : -1, g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], double(fx), double(fy),
+                    double(bx0), double(by0), double(bx1), double(by1), smp.c_str());
+            } else if (dfr > s_dump_frame && !s_dump_done) {
+                s_dump_done = true;
+                log("uidump: frame %llu done", (unsigned long long)s_dump_frame);
+            }
+        }
         static const bool s_uilog_on = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
         if (__builtin_expect(s_uilog_on, 0) && g_uw_wide) {  // NX_UW_UILOG=1 (see s_uilog_* above)
             const uint64_t fr = g_frame.load();
