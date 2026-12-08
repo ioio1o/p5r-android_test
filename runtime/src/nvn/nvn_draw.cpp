@@ -1460,13 +1460,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     std::snprintf(tb, sizeof tb, " %ux%u%s#%llx", si ? si->width : 0, si ? si->height : 0, si && si->uw ? "w" : "", (unsigned long long)(r.texture >> 4) & 0xffffff);
                     smp += tb;
                 }
-                log("uidump f%llu d%llu t%ux%u%s vs %.8s fs %.8s %s n %llu inst %d dt %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d first %.1f %.1f box %.1f %.1f %.1f %.1f smp%s",
+                log("uidump f%llu d%llu t%ux%u%s vs %.8s fs %.8s %s n %llu inst %d dt %d bl %d sq %d fq %d sw %d vp %d %d %d %d sc %d %d %d %d first %.1f %.1f box %.1f %.1f %.1f %.1f stn %d sf %u sr %u cm %x dw %d df %u smp%s",
                     (unsigned long long)dfr, (unsigned long long)g_stats.total, dti ? dti->width : 0, dti ? dti->height : 0, uw_ui_target ? "U" : "", vs->hash.c_str(),
                     fs ? fs->hash.c_str() : "-", indexed ? "idx" : "arr",
                     (unsigned long long)ncount, indexed ? c.i[3] : c.i[3], g_state.depth.depth_test, g_state.color.blend_enable[0], key.uw_x > 0 ? 1 : 0, uw_fq ? 1 : 0,
                     uw_sw ? 1 : 0, g_state.viewport[0], g_state.viewport[1], g_state.viewport[2], g_state.viewport[3],
                     g_state.has_scissor ? g_state.scissor[0] : -1, g_state.scissor[1], g_state.scissor[2], g_state.scissor[3], double(fx), double(fy),
-                    double(bx0), double(by0), double(bx1), double(by1), smp.c_str());
+                    double(bx0), double(by0), double(bx1), double(by1), int(g_state.depth.stencil_test), unsigned(g_state.depth.stencil_func[0]),
+                    unsigned(g_state.stencil_ref[0]), unsigned(g_state.mask.mask[0]), int(g_state.depth.depth_write), unsigned(g_state.depth.depth_func), smp.c_str());
             } else if (dfr > s_dump_frame && !s_dump_done) {
                 s_dump_done = true;
                 log("uidump: frame %llu done", (unsigned long long)s_dump_frame);
