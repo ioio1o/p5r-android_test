@@ -513,6 +513,7 @@ struct MeshBoundsSlot {
 // NX_P5R_TRACE_BOOT=1: every task the game creates (main+fb8c70: x1 = name, x6 = proc) with the present count and the time,
 // to see what the boot and the title wait on. 600 lines at most. Independent of the frame interval hook.
 uint64_t g_task_create = 0;
+uint64_t g_env_task = 0;
 std::atomic<int> g_task_ptr_log{0};
 void task_create_hook(CPU& c) {
     static std::atomic<int> n{0};
@@ -527,7 +528,9 @@ void task_create_hook(CPU& c) {
         log("p5r: task created #%d %s proc=main+%llx from=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
             (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)(c.x[30] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
     }
+    const uint64_t proc_before = c.x[6];
     call(c, g_task_create);
+    if (c.x[0] && proc_before - g_main_base == 0xe2bbc0 && !g_env_task) g_env_task = c.x[0];
     if (c.x[0] && g_task_ptr_log.fetch_add(1) < 700) log("p5r: task ptr %llx", (unsigned long long)c.x[0]);
 }
 
@@ -654,6 +657,23 @@ void anim_end_probe(CPU& c) {
                         if (sib) dump2(sib, "sibling +a0 (already ready)");
                     }
                     body_diff(w2);
+                    if (g_env_task) {   // the "bg env [RESRC MNG]" task (main+e2bbc0): state machine of the environment load
+                        static uint32_t last_es = 0xffffffffu; static uint64_t last_dump = 0;
+                        const uint64_t ed = ld<uint64_t>(g_env_task + 0x48);
+                        const uint32_t es = ed ? ld<uint32_t>(ed) : 0xfffffffeu;
+                        if (es != last_es || pr - last_dump >= 150) {
+                            last_es = es; last_dump = pr;
+                            const uint64_t rq = ed ? ld<uint64_t>(ed + 0x3d0) : 0;
+                            log("p5r: env task data=%llx state=%u f4=%x f10=%u f14=%u f1c=%u f20=%u req=%llx present=%llu", (unsigned long long)ed, es,
+                                ed ? ld<uint32_t>(ed + 4) : 0u, ed ? ld<uint32_t>(ed + 0x10) : 0u, ed ? ld<uint32_t>(ed + 0x14) : 0u,
+                                ed ? ld<uint32_t>(ed + 0x1c) : 0u, ed ? ld<uint32_t>(ed + 0x20) : 0u, (unsigned long long)rq, (unsigned long long)pr);
+                            if (rq) {
+                                char bb[220]; int n = 0;
+                                for (uint32_t j = 0; j < 0x40; j += 8) n += std::snprintf(bb + n, sizeof bb - n, " %016llx", (unsigned long long)ld<uint64_t>(rq + j));
+                                log("p5r: env req state=%u b8=%u q0..:%s", ld<uint32_t>(rq + 4), unsigned(ld<uint8_t>(rq + 0xb8)), bb);
+                            }
+                        }
+                    }
                     if (pr - last_present >= 150) {
                         last_present = pr;
                         kids(w2);
