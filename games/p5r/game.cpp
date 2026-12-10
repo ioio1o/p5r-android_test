@@ -614,6 +614,18 @@ void anim_end_probe(CPU& c) {
                         if (!ch) { log("p5r: res kid %d: null (slot %u)", i, idx); notready++; continue; }
                         const uint64_t f = ld<uint64_t>(ch + 0x10), h = ld<uint64_t>(ch);
                         if (f & 1) ready++; else { notready++; log("p5r: res kid %d: child=%llx type=%u f10=%llx q8=%llx NOT READY", i, (unsigned long long)ch, unsigned(h >> 58), (unsigned long long)f, (unsigned long long)ld<uint64_t>(ch + 8)); }
+                        if ((h >> 58) == 0xc && !(f & 1)) {
+                            static std::vector<uint64_t> csnap; static uint64_t cof = 0;
+                            log("p5r: res child state=%u w2e8=%08x q2d8=%llx q2f0=%llx w370=%u h374=%d q400=%llx q440=%llx present=%llu", unsigned(ld<uint16_t>(ch + 0x2ec)), unsigned(ld<uint32_t>(ch + 0x2e8)),
+                                (unsigned long long)ld<uint64_t>(ch + 0x2d8), (unsigned long long)ld<uint64_t>(ch + 0x2f0), unsigned(ld<uint32_t>(ch + 0x370)), int(int16_t(ld<uint16_t>(ch + 0x374))),
+                                (unsigned long long)ld<uint64_t>(ch + 0x400), (unsigned long long)ld<uint64_t>(ch + 0x440), (unsigned long long)pr);
+                            const uint32_t CN = 0x1500 / 8;
+                            if (cof != ch) { csnap.assign(CN, 0); cof = ch; for (uint32_t q = 0; q < CN; q++) csnap[q] = ld<uint64_t>(ch + 8ull * q); log("p5r: res child baseline"); }
+                            else { uint32_t sh = 0; for (uint32_t q = 0; q < CN; q++) { const uint64_t v = ld<uint64_t>(ch + 8ull * q); if (v == csnap[q]) continue; csnap[q] = v; if (sh++ < 30) log("p5r: res child diff +%04x -> %llx", 8u * q, (unsigned long long)v); } }
+                            // the child's parent object ([+0x2d8]) status words used by its state 1
+                            const uint64_t par = ld<uint64_t>(ch + 0x2d8);
+                            if (par) log("p5r: res child parent=%llx type=%u w440=%u w444=%u b18=%02x", (unsigned long long)par, unsigned(ld<uint64_t>(par) >> 58), unsigned(ld<uint32_t>(par + 0x440)), unsigned(ld<uint32_t>(par + 0x444)), unsigned(ld<uint8_t>(par + 0x18)));
+                        }
                         if ((h >> 58) == 0xc) {
                             const int sc = std::min<int>(int16_t(ld<uint16_t>(ch + 0x374)), 64);
                             for (int j = 0; j < sc; j++) {
