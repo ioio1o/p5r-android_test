@@ -571,6 +571,37 @@ void anim_end_probe(CPU& c) {
             // TITLE_RES_PROC (main+cc0330) state 3 waits until each of these resource objects has bit0 of the byte at +0x10 set
             const uint64_t gp2 = ld<uint64_t>(g_main_base + 0x22c8af0);
             const uint64_t q2 = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
+            {   // res entry flip: remember the pending +0x58 entry; dump it when its ready bit flips (state leaves 3 then)
+                static uint64_t w2 = 0, last_present = 0;
+                const uint64_t pr = (uint64_t)g_frame.load();
+                auto dump2 = [&](uint64_t ob, const char* why) {
+                    log("p5r: res entry flip (%s) obj=%llx present=%llu", why, (unsigned long long)ob, (unsigned long long)pr);
+                    for (uint32_t k = 0; k < 0x300; k += 32) {
+                        char bb[200]; int n = 0;
+                        for (uint32_t j = 0; j < 32; j += 8) n += std::snprintf(bb + n, sizeof bb - n, " %016llx", (unsigned long long)ld<uint64_t>(ob + k + j));
+                        log("p5r: res flip +%03x:%s", k, bb);
+                    }
+                };
+                const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
+                const uint64_t o58 = (q2b && ld<uint16_t>(q2b + 2) == 3) ? ld<uint64_t>(q2b + 0x58) : 0;
+                if (o58 && !(ld<uint8_t>(o58 + 0x10) & 1)) {
+                    if (w2 != o58) {
+                        w2 = o58;
+                        const uint64_t sib = ld<uint64_t>(q2b + 0xa0);
+                        if (sib) dump2(sib, "sibling +a0 (already ready)");
+                    }
+                    if (pr - last_present >= 150) {
+                        last_present = pr;
+                        log("p5r: res entry flags present=%llu f10=%llx f18=%llx f20=%llx +78=%llx +248=%llx +2d8=%llx +2e0=%llx", (unsigned long long)pr,
+                            (unsigned long long)ld<uint64_t>(w2 + 0x10), (unsigned long long)ld<uint64_t>(w2 + 0x18), (unsigned long long)ld<uint64_t>(w2 + 0x20),
+                            (unsigned long long)ld<uint64_t>(w2 + 0x78), (unsigned long long)ld<uint64_t>(w2 + 0x248), (unsigned long long)ld<uint64_t>(w2 + 0x2d8),
+                            (unsigned long long)ld<uint64_t>(w2 + 0x2e0));
+                    }
+                } else if (w2 && (ld<uint8_t>(w2 + 0x10) & 1)) {
+                    dump2(w2, "ready");
+                    w2 = 0;
+                }
+            }
             static const uint32_t offs[] = {0x58, 0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8};
             if (q2 && ld<uint16_t>(q2 + 2) == 3)
                 for (uint32_t o : offs) {
