@@ -575,6 +575,21 @@ void anim_end_probe(CPU& c) {
             if (q2 && ld<uint16_t>(q2 + 2) == 3)
                 for (uint32_t o : offs) {
                     const uint64_t ob = ld<uint64_t>(q2 + o);
+                    static uint64_t s_dumped = 0, s_watch = 0;
+                    if (o == 0x58 && ob) {
+                        auto dump_entry = [&](const char* why) {
+                            log("p5r: res entry dump (%s) obj=%llx present=%llu", why, (unsigned long long)ob, (unsigned long long)g_frame.load());
+                            for (uint32_t k = 0; k < 0x300; k += 32) {
+                                char b[200]; int n = 0;
+                                for (uint32_t j = 0; j < 32; j += 8) n += std::snprintf(b + n, sizeof b - n, " %016llx", (unsigned long long)ld<uint64_t>(ob + k + j));
+                                log("p5r: res entry +%03x:%s", k, b);
+                            }
+                        };
+                        if (!(ld<uint8_t>(ob + 0x10) & 1)) {
+                            if (s_dumped != ob) { s_dumped = ob; dump_entry("first pending"); }
+                            s_watch = ob;
+                        } else if (s_watch == ob) { s_watch = 0; dump_entry("ready"); }
+                    }
                     if (ob && !(ld<uint8_t>(ob + 0x10) & 1))
                         log("p5r: res pending +%x obj=%llx q0=%llx q8=%llx q10=%llx q18=%llx q20=%llx q28=%llx", o, (unsigned long long)ob,
                             (unsigned long long)ld<uint64_t>(ob), (unsigned long long)ld<uint64_t>(ob + 8), (unsigned long long)ld<uint64_t>(ob + 0x10),
