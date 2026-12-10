@@ -582,6 +582,22 @@ void anim_end_probe(CPU& c) {
                         log("p5r: res flip +%03x:%s", k, bb);
                     }
                 };
+                // res body diff: log which qwords of the whole entry (0x7880 bytes) changed since the last probe
+                static std::vector<uint64_t> snap;
+                static uint64_t snap_of = 0;
+                auto body_diff = [&](uint64_t ob) {
+                    const uint32_t N = 0x7880 / 8;
+                    if (snap_of != ob) { snap.assign(N, 0); snap_of = ob; for (uint32_t i = 0; i < N; i++) snap[i] = ld<uint64_t>(ob + 8ull * i); log("p5r: res body diff baseline obj=%llx present=%llu", (unsigned long long)ob, (unsigned long long)pr); return; }
+                    uint32_t shown = 0, total = 0;
+                    for (uint32_t i = 0; i < N; i++) {
+                        const uint64_t v = ld<uint64_t>(ob + 8ull * i);
+                        if (v == snap[i]) continue;
+                        total++;
+                        if (shown < 40) { shown++; log("p5r: res body diff present=%llu +%04x %llx -> %llx", (unsigned long long)pr, 8u * i, (unsigned long long)snap[i], (unsigned long long)v); }
+                        snap[i] = v;
+                    }
+                    if (total > shown) log("p5r: res body diff present=%llu ... %u more changed", (unsigned long long)pr, total - shown);
+                };
                 const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
                 const uint64_t o58 = (q2b && ld<uint16_t>(q2b + 2) == 3) ? ld<uint64_t>(q2b + 0x58) : 0;
                 if (o58 && !(ld<uint8_t>(o58 + 0x10) & 1)) {
@@ -590,6 +606,7 @@ void anim_end_probe(CPU& c) {
                         const uint64_t sib = ld<uint64_t>(q2b + 0xa0);
                         if (sib) dump2(sib, "sibling +a0 (already ready)");
                     }
+                    body_diff(w2);
                     if (pr - last_present >= 150) {
                         last_present = pr;
                         log("p5r: res entry flags present=%llu f10=%llx f18=%llx f20=%llx +78=%llx +248=%llx +2d8=%llx +2e0=%llx", (unsigned long long)pr,
@@ -598,6 +615,7 @@ void anim_end_probe(CPU& c) {
                             (unsigned long long)ld<uint64_t>(w2 + 0x2e0));
                     }
                 } else if (w2 && (ld<uint8_t>(w2 + 0x10) & 1)) {
+                    body_diff(w2);
                     dump2(w2, "ready");
                     w2 = 0;
                 }
