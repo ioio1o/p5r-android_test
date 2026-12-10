@@ -598,6 +598,41 @@ void anim_end_probe(CPU& c) {
                     }
                     if (total > shown) log("p5r: res body diff present=%llu ... %u more changed", (unsigned long long)pr, total - shown);
                 };
+                // res kid: the type-11 entry (state 0x18) waits until every child in [entry+0xc68] and the sub-objects of its
+                // type-12 children have bit0 of [obj+0x10] set; list the ones that do not
+                auto kids = [&](uint64_t e) {
+                    const uint64_t tab = ld<uint64_t>(e + 0xc68);
+                    if (!tab) { log("p5r: res kid: no child table"); return; }
+                    const int cnt = std::min<int>(int16_t(ld<uint16_t>(tab + 0x40)), 64);
+                    const uint64_t items = ld<uint64_t>(tab);
+                    int ready = 0, notready = 0;
+                    for (int i = 0; i < cnt; i++) {
+                        const uint64_t it = items + 16ull * i;
+                        const uint32_t b4 = ld<uint8_t>(it + 4), b5 = ld<uint8_t>(it + 5);
+                        const uint32_t idx = ((b4 << 1) & 0x1f0) + (b5 >> 3);
+                        const uint64_t ch = ld<uint64_t>(e + 0x468 + 8ull * idx);
+                        if (!ch) { log("p5r: res kid %d: null (slot %u)", i, idx); notready++; continue; }
+                        const uint64_t f = ld<uint64_t>(ch + 0x10), h = ld<uint64_t>(ch);
+                        if (f & 1) ready++; else { notready++; log("p5r: res kid %d: child=%llx type=%u f10=%llx q8=%llx NOT READY", i, (unsigned long long)ch, unsigned(h >> 58), (unsigned long long)f, (unsigned long long)ld<uint64_t>(ch + 8)); }
+                        if ((h >> 58) == 0xc) {
+                            const int sc = std::min<int>(int16_t(ld<uint16_t>(ch + 0x374)), 64);
+                            for (int j = 0; j < sc; j++) {
+                                const uint64_t d = ld<uint64_t>(ch + 0x688 + 8ull * j);
+                                if (!d) continue;
+                                const int n = std::min<int>(int32_t(ld<uint32_t>(d + 8)), 64);
+                                const int64_t stride = int32_t(ld<uint32_t>(d + 4));
+                                const uint64_t arr = ld<uint64_t>(d + 0x10);
+                                for (int k = 0; k < n; k++) {
+                                    const uint64_t ob = ld<uint64_t>(arr + stride * k);
+                                    if (!ob) continue;
+                                    const uint64_t of = ld<uint64_t>(ob + 0x10);
+                                    if (!(of & 1)) log("p5r: res kid %d.%d.%d: obj=%llx type=%u f10=%llx q8=%llx NOT READY", i, j, k, (unsigned long long)ob, unsigned(ld<uint64_t>(ob) >> 58), (unsigned long long)of, (unsigned long long)ld<uint64_t>(ob + 8));
+                                }
+                            }
+                        }
+                    }
+                    log("p5r: res kid summary: %d children, %d ready, %d not ready, state=%u present=%llu", cnt, ready, notready, unsigned(ld<uint16_t>(e + 0x2d8)), (unsigned long long)pr);
+                };
                 const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
                 const uint64_t o58 = (q2b && ld<uint16_t>(q2b + 2) == 3) ? ld<uint64_t>(q2b + 0x58) : 0;
                 if (o58 && !(ld<uint8_t>(o58 + 0x10) & 1)) {
@@ -609,6 +644,7 @@ void anim_end_probe(CPU& c) {
                     body_diff(w2);
                     if (pr - last_present >= 150) {
                         last_present = pr;
+                        kids(w2);
                         log("p5r: res entry flags present=%llu f10=%llx f18=%llx f20=%llx +78=%llx +248=%llx +2d8=%llx +2e0=%llx", (unsigned long long)pr,
                             (unsigned long long)ld<uint64_t>(w2 + 0x10), (unsigned long long)ld<uint64_t>(w2 + 0x18), (unsigned long long)ld<uint64_t>(w2 + 0x20),
                             (unsigned long long)ld<uint64_t>(w2 + 0x78), (unsigned long long)ld<uint64_t>(w2 + 0x248), (unsigned long long)ld<uint64_t>(w2 + 0x2d8),
