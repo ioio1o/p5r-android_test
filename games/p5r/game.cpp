@@ -750,6 +750,24 @@ void fade_probe(CPU& c) {
         log("p5r: title fade-finished=%d present=%llu t=%.2f s", last, (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
     }
 }
+// NX_P5R_TRACE_BOOT=1: the game's file request (main+aebaa0, x0 = path); logs the first 40 calls and every call that returns null
+uint64_t g_open_req = 0;
+void open_req_hook(CPU& c) {
+    static std::atomic<int> n{0};
+    std::string path;
+    if (const uint64_t p = c.x[0])
+        for (int k = 0; k < 160; k++) {
+            const char ch = char(ld<uint8_t>(p + k));
+            if (!ch) break;
+            path += (ch >= 32 && ch < 127) ? ch : '?';
+        }
+    call(c, g_open_req);
+    const uint64_t r = c.x[0];
+    const int k = n.fetch_add(1);
+    if (k < 250 && (!r || k < 40))
+        log("p5r: file request #%d %s -> %s present=%llu t=%.2f s", k, path.c_str(), r ? "ok" : "NULL", (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+}
+
 void interval_setter_hook(CPU& c) {
     scan_tasks();
     const uint64_t period = game_clock();
@@ -1122,6 +1140,7 @@ void game::after_init() {
         log("p5r: state probes: logo %d, sequence %d, title %d", g_logo_proc != 0, g_seq_proc != 0, g_title_proc != 0);
         if ((g_task_create = hook_function(m->base + 0xfb8c70, task_create_hook))) log("p5r: task creation trace on");
         else log("p5r: task creation trace: the hook could not be installed");
+        if ((g_open_req = hook_function(m->base + 0xaebaa0, open_req_hook))) log("p5r: file request trace on");
     }
     if (m && (g_interval_setter = hook_function(m->base + 0x1048ee0, interval_setter_hook))) {
         g_main_base = m->base;
