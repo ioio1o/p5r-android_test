@@ -514,6 +514,7 @@ struct MeshBoundsSlot {
 // to see what the boot and the title wait on. 600 lines at most. Independent of the frame interval hook.
 uint64_t g_task_create = 0;
 uint64_t g_env_task = 0;
+uint64_t g_rtask[4] = {0, 0, 0, 0};   // resrc_cache, bg env [RESRC MNG], texture read(FLD), resrc_cache_load_resident
 std::atomic<int> g_task_ptr_log{0};
 void task_create_hook(CPU& c) {
     static std::atomic<int> n{0};
@@ -531,6 +532,10 @@ void task_create_hook(CPU& c) {
     const uint64_t proc_before = c.x[6];
     call(c, g_task_create);
     if (c.x[0] && proc_before - g_main_base == 0xe2bbc0 && !g_env_task) g_env_task = c.x[0];
+    if (c.x[0]) {
+        static const uint64_t procs[4] = {0xe1f9e0, 0xe2bbc0, 0xe1ead0, 0xe1fe00};
+        for (int k = 0; k < 4; k++) if (proc_before - g_main_base == procs[k] && !g_rtask[k]) g_rtask[k] = c.x[0];
+    }
     if (c.x[0] && g_task_ptr_log.fetch_add(1) < 700) log("p5r: task ptr %llx", (unsigned long long)c.x[0]);
 }
 
@@ -648,6 +653,16 @@ void anim_end_probe(CPU& c) {
                     }
                     log("p5r: res kid summary: %d children, %d ready, %d not ready, state=%u present=%llu", cnt, ready, notready, unsigned(ld<uint16_t>(e + 0x2d8)), (unsigned long long)pr);
                 };
+                {   // resource task states: log every change (data[0] is the state word of these tasks)
+                    static uint32_t last[4] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
+                    static const char* nm[4] = {"resrc_cache", "bg env", "texture read(FLD)", "load_resident"};
+                    for (int k = 0; k < 4; k++) {
+                        if (!g_rtask[k]) continue;
+                        const uint64_t d = ld<uint64_t>(g_rtask[k] + 0x48);
+                        const uint32_t st = d ? ld<uint32_t>(d) : 0xfffffffeu;
+                        if (st != last[k]) { last[k] = st; log("p5r: rtask %s state=%u f4=%x present=%llu t=%.2f s", nm[k], st, d ? ld<uint32_t>(d + 4) : 0u, (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9); }
+                    }
+                }
                 const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
                 const uint64_t o58 = (q2b && ld<uint16_t>(q2b + 2) == 3) ? ld<uint64_t>(q2b + 0x58) : 0;
                 if (o58 && !(ld<uint8_t>(o58 + 0x10) & 1)) {
