@@ -601,13 +601,13 @@ static void svc_impl(CPU& c, uint32_t imm, uint64_t pc) {
             KThread* t = t_self;
             uint64_t now = plat::monotonic_ns();
             if (now - t->last_yield > 2'000'000) t->yields = 0;
+            // ui26: c8b4037 added "after 64 yields in a row, sleep 200 us" for every game. A guest thread that hands work
+            // over by spinning on SleepThread(0) now pays 200+ us per round trip. Back to the original behaviour.
             ++t->yields;
-            if (spin_naps() && t->yields > 32)
-                plat::sleep_ns(500'000);
-            else if (t->yields > 64)
-                plat::sleep_ns(200'000);
-            else
+            if (!spin_naps() || t->yields <= 32)
                 plat::yield();
+            else
+                plat::sleep_ns(500'000);
             t->last_yield = plat::monotonic_ns();
             return;
         }
