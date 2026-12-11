@@ -692,6 +692,28 @@ void anim_end_probe(CPU& c) {
                     if (pr - last_present >= 150) {
                         last_present = pr;
                         kids(w2);
+                        {
+                            // job queue manager ([[main+0x22cbb08]+0x48]): ring head/tail, busy flag, 16 in-flight slots, head job
+                            const uint64_t jt = ld<uint64_t>(g_main_base + 0x22cbb08);
+                            const uint64_t m = jt ? ld<uint64_t>(jt + 0x48) : 0;
+                            if (m) {
+                                const int32_t hd = ld<int32_t>(m + 0x6400), tl = ld<int32_t>(m + 0x6404);
+                                log("p5r: jobq task=%llx mgr=%llx head=%d tail=%d busy=%u present=%llu", (unsigned long long)jt, (unsigned long long)m, hd, tl, unsigned(ld<uint8_t>(m + 0x6408)), (unsigned long long)pr);
+                                int used = 0;
+                                for (int i = 0; i < 16; i++) {
+                                    const uint64_t o = ld<uint64_t>(m + 0x6410 + 8ull * i);
+                                    if (!o) continue;
+                                    used++;
+                                    log("p5r: jobq slot %d obj=%llx type=%u q8=%llx f10=%02x f18=%02x", i, (unsigned long long)o, unsigned(ld<uint64_t>(o) >> 58), (unsigned long long)ld<uint64_t>(o + 8), unsigned(ld<uint8_t>(o + 0x10)), unsigned(ld<uint8_t>(o + 0x18)));
+                                }
+                                if (hd != tl) {
+                                    const uint64_t j = m + 200ull * uint32_t(hd);
+                                    const uint64_t a0 = ld<uint64_t>(j + 0xa0);
+                                    log("p5r: jobq head job b0=%02x cb88=%llx cb90=%llx cb98=%llx a0=%llx a8=%llx b0f=%llx b8=%llx c0=%08x used=%d", unsigned(ld<uint8_t>(j)), (unsigned long long)(ld<uint64_t>(j + 0x88) - g_main_base), (unsigned long long)(ld<uint64_t>(j + 0x90) - g_main_base), (unsigned long long)(ld<uint64_t>(j + 0x98) - g_main_base), (unsigned long long)a0, (unsigned long long)ld<uint64_t>(j + 0xa8), (unsigned long long)ld<uint64_t>(j + 0xb0), (unsigned long long)ld<uint64_t>(j + 0xb8), unsigned(ld<uint32_t>(j + 0xc0)), used);
+                                    if (a0) log("p5r: jobq head obj type=%u q8=%llx f10=%02x f18=%02x", unsigned(ld<uint64_t>(a0) >> 58), (unsigned long long)ld<uint64_t>(a0 + 8), unsigned(ld<uint8_t>(a0 + 0x10)), unsigned(ld<uint8_t>(a0 + 0x18)));
+                                }
+                            }
+                        }
                         log("p5r: res entry flags present=%llu f10=%llx f18=%llx f20=%llx +78=%llx +248=%llx +2d8=%llx +2e0=%llx", (unsigned long long)pr,
                             (unsigned long long)ld<uint64_t>(w2 + 0x10), (unsigned long long)ld<uint64_t>(w2 + 0x18), (unsigned long long)ld<uint64_t>(w2 + 0x20),
                             (unsigned long long)ld<uint64_t>(w2 + 0x78), (unsigned long long)ld<uint64_t>(w2 + 0x248), (unsigned long long)ld<uint64_t>(w2 + 0x2d8),
