@@ -1762,11 +1762,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (mm_active) {
                     if (mm_depth) mm_seen_depth = true;
                     bool full_screen = false;
-                    if (mm_count == 4) {
+                    if (mm_count > 0 && mm_count <= 512) {
                         float b[4];
-                        full_screen = mm_box(4, b) && (b[2] - b[0]) >= 1800.0f && (b[3] - b[1]) >= 1000.0f;
+                        if (mm_box(mm_count, b)) {
+                            full_screen = mm_count == 4 && (b[2] - b[0]) >= 1800.0f && (b[3] - b[1]) >= 1000.0f;
+                            const bool mm_outside = b[0] < 1100.0f || (std::fabs((b[2] - b[0]) - 735.0f) < 3.0f && std::fabs((b[3] - b[1]) - 330.0f) < 3.0f);
+                            if (!full_screen && mm_outside) mm_active = false;  // not minimap: the run is over
+                        }
                     }
-                    if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy + ((s_mm_ref > 0.0f && mm_cy > 0.0f) ? std::max(-200.0f, std::min(200.0f, s_mm_ref - mm_cy)) : 0.0f);
+                    if (mm_active && !full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy + ((s_mm_ref > 0.0f && mm_cy > 0.0f) ? std::max(-200.0f, std::min(200.0f, s_mm_ref - mm_cy)) : 0.0f);
                 }
             }
         }
