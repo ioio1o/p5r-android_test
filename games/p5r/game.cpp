@@ -513,9 +513,6 @@ struct MeshBoundsSlot {
 // NX_P5R_TRACE_BOOT=1: every task the game creates (main+fb8c70: x1 = name, x6 = proc) with the present count and the time,
 // to see what the boot and the title wait on. 600 lines at most. Independent of the frame interval hook.
 uint64_t g_task_create = 0;
-uint64_t g_env_task = 0;
-uint64_t g_rtask[4] = {0, 0, 0, 0};   // resrc_cache, bg env [RESRC MNG], texture read(FLD), resrc_cache_load_resident
-std::atomic<int> g_task_ptr_log{0};
 void task_create_hook(CPU& c) {
     static std::atomic<int> n{0};
     if (n.load() < 600) {
@@ -526,22 +523,14 @@ void task_create_hook(CPU& c) {
                 if (!ch) break;
                 name += (ch >= 32 && ch < 127) ? ch : '?';
             }
-        log("p5r: task created #%d %s proc=main+%llx from=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
-            (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)(c.x[30] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+        log("p5r: task created #%d %s proc=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
+            (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
     }
-    const uint64_t proc_before = c.x[6];
     call(c, g_task_create);
-    if (c.x[0] && proc_before - g_main_base == 0xe2bbc0 && !g_env_task) g_env_task = c.x[0];
-    if (c.x[0]) {
-        static const uint64_t procs[4] = {0xe1f9e0, 0xe2bbc0, 0xe1ead0, 0xe1fe00};
-        for (int k = 0; k < 4; k++) if (proc_before - g_main_base == procs[k] && !g_rtask[k]) g_rtask[k] = c.x[0];
-    }
-    if (c.x[0] && g_task_ptr_log.fetch_add(1) < 700) log("p5r: task ptr %llx", (unsigned long long)c.x[0]);
 }
 
 // NX_P5R_TRACE_BOOT=1 also logs the state word (task data +4, data = task +0x48) of the boot tasks LOGO_DRAW (main+cb61e0),
 // GAME_SEQUENCE (main+cb3c40) and TITLE_DRAW (main+cc0ef0) whenever it changes, with the present count and the time.
-uint64_t g_title_data = 0;
 void state_probe(CPU& c, const char* name, uint64_t orig, uint32_t& last0, uint32_t& last1) {
     const uint64_t data = ld<uint64_t>(c.x[0] + 0x48);
     if (data) {
@@ -557,293 +546,28 @@ void state_probe(CPU& c, const char* name, uint64_t orig, uint32_t& last0, uint3
 uint64_t g_logo_proc = 0, g_seq_proc = 0, g_title_proc = 0;
 void logo_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "LOGO_DRAW", g_logo_proc, a, b); }
 void seq_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "GAME_SEQUENCE", g_seq_proc, a, b); }
-void title_probe(CPU& c) { g_title_data = ld<uint64_t>(c.x[0] + 0x48); static uint32_t a = ~0u, b = ~0u; state_probe(c, "TITLE_DRAW", g_title_proc, a, b); }
+void title_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "TITLE_DRAW", g_title_proc, a, b); }
 
-// NX_P5R_TRACE_BOOT=1: logs, about once per 30 calls, the animation channel check main+f64070 when called from TITLE_DRAW state 2
-// (return main+cc1f08): channel current frame, end frame, and the result.
-uint64_t g_anim_ended = 0;
-void anim_end_probe(CPU& c) {
-    static uint32_t n = 0;
-    const uint64_t obj = c.x[0], lr = c.x[30];
-    const uint32_t idx = uint32_t(c.x[1]);
-    call(c, g_anim_ended);
-    if (g_main_base && (lr == g_main_base + 0xcc1f08 || lr == g_main_base + 0xcc2450) && (n++ % 15) == 0) {
-        const uint64_t ch = obj + uint64_t(idx) * 0x50;
-        const uint16_t sel = ld<uint16_t>(ch + 0x66);
-        const uint16_t k = ld<uint16_t>(ch + 0x24 + (uint64_t(sel) << 4));
-        const uint64_t tab = ld<uint64_t>(obj + 8);
-        float cur = ld<float>(tab + uint64_t(k) * 32 + 4), end = 0;
-        const uint64_t a = ld<uint64_t>(tab + uint64_t(k) * 32 + 8);
-        if (a) end = ld<float>(a + 4);
-        {
-            // TITLE_RES_PROC (main+cc0330) state 3 waits until each of these resource objects has bit0 of the byte at +0x10 set
-            const uint64_t gp2 = ld<uint64_t>(g_main_base + 0x22c8af0);
-            const uint64_t q2 = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
-            {   // res entry flip: remember the pending +0x58 entry; dump it when its ready bit flips (state leaves 3 then)
-                static uint64_t w2 = 0, last_present = 0;
-                const uint64_t pr = (uint64_t)g_frame.load();
-                auto dump2 = [&](uint64_t ob, const char* why) {
-                    log("p5r: res entry flip (%s) obj=%llx present=%llu", why, (unsigned long long)ob, (unsigned long long)pr);
-                    for (uint32_t k = 0; k < 0x300; k += 32) {
-                        char bb[200]; int n = 0;
-                        for (uint32_t j = 0; j < 32; j += 8) n += std::snprintf(bb + n, sizeof bb - n, " %016llx", (unsigned long long)ld<uint64_t>(ob + k + j));
-                        log("p5r: res flip +%03x:%s", k, bb);
-                    }
-                };
-                // res body diff: log which qwords of the whole entry (0x7880 bytes) changed since the last probe
-                static std::vector<uint64_t> snap;
-                static uint64_t snap_of = 0;
-                auto body_diff = [&](uint64_t ob) {
-                    const uint32_t N = 0x7880 / 8;
-                    if (snap_of != ob) { snap.assign(N, 0); snap_of = ob; for (uint32_t i = 0; i < N; i++) snap[i] = ld<uint64_t>(ob + 8ull * i); log("p5r: res body diff baseline obj=%llx present=%llu", (unsigned long long)ob, (unsigned long long)pr); return; }
-                    uint32_t shown = 0, total = 0;
-                    for (uint32_t i = 0; i < N; i++) {
-                        const uint64_t v = ld<uint64_t>(ob + 8ull * i);
-                        if (v == snap[i]) continue;
-                        total++;
-                        if (shown < 40) { shown++; log("p5r: res body diff present=%llu +%04x %llx -> %llx", (unsigned long long)pr, 8u * i, (unsigned long long)snap[i], (unsigned long long)v); }
-                        snap[i] = v;
-                    }
-                    if (total > shown) log("p5r: res body diff present=%llu ... %u more changed", (unsigned long long)pr, total - shown);
-                };
-                // res kid: the type-11 entry (state 0x18) waits until every child in [entry+0xc68] and the sub-objects of its
-                // type-12 children have bit0 of [obj+0x10] set; list the ones that do not
-                auto kids = [&](uint64_t e) {
-                    const uint64_t tab = ld<uint64_t>(e + 0xc68);
-                    if (!tab) { log("p5r: res kid: no child table"); return; }
-                    const int cnt = std::min<int>(int16_t(ld<uint16_t>(tab + 0x40)), 64);
-                    const uint64_t items = ld<uint64_t>(tab);
-                    int ready = 0, notready = 0;
-                    for (int i = 0; i < cnt; i++) {
-                        const uint64_t it = items + 16ull * i;
-                        const uint32_t b4 = ld<uint8_t>(it + 4), b5 = ld<uint8_t>(it + 5);
-                        const uint32_t idx = ((b4 << 1) & 0x1f0) + (b5 >> 3);
-                        const uint64_t ch = ld<uint64_t>(e + 0x468 + 8ull * idx);
-                        if (!ch) { log("p5r: res kid %d: null (slot %u)", i, idx); notready++; continue; }
-                        const uint64_t f = ld<uint64_t>(ch + 0x10), h = ld<uint64_t>(ch);
-                        if (f & 1) ready++; else { notready++; log("p5r: res kid %d: child=%llx type=%u f10=%llx q8=%llx NOT READY", i, (unsigned long long)ch, unsigned(h >> 58), (unsigned long long)f, (unsigned long long)ld<uint64_t>(ch + 8)); }
-                        if ((h >> 58) == 0xc && !(f & 1)) {
-                            static std::vector<uint64_t> csnap; static uint64_t cof = 0;
-                            log("p5r: res child state=%u w2e8=%08x q2d8=%llx q2f0=%llx w370=%u h374=%d q400=%llx q440=%llx present=%llu", unsigned(ld<uint16_t>(ch + 0x2ec)), unsigned(ld<uint32_t>(ch + 0x2e8)),
-                                (unsigned long long)ld<uint64_t>(ch + 0x2d8), (unsigned long long)ld<uint64_t>(ch + 0x2f0), unsigned(ld<uint32_t>(ch + 0x370)), int(int16_t(ld<uint16_t>(ch + 0x374))),
-                                (unsigned long long)ld<uint64_t>(ch + 0x400), (unsigned long long)ld<uint64_t>(ch + 0x440), (unsigned long long)pr);
-                            const uint32_t CN = 0x1500 / 8;
-                            if (cof != ch) { csnap.assign(CN, 0); cof = ch; for (uint32_t q = 0; q < CN; q++) csnap[q] = ld<uint64_t>(ch + 8ull * q); log("p5r: res child baseline"); }
-                            else { uint32_t sh = 0; for (uint32_t q = 0; q < CN; q++) { const uint64_t v = ld<uint64_t>(ch + 8ull * q); if (v == csnap[q]) continue; csnap[q] = v; if (sh++ < 30) log("p5r: res child diff +%04x -> %llx", 8u * q, (unsigned long long)v); } }
-                            // the child's parent object ([+0x2d8]) status words used by its state 1
-                            const uint64_t par = ld<uint64_t>(ch + 0x2d8);
-                            if (par) log("p5r: res child parent=%llx type=%u w440=%u w444=%u b18=%02x", (unsigned long long)par, unsigned(ld<uint64_t>(par) >> 58), unsigned(ld<uint32_t>(par + 0x440)), unsigned(ld<uint32_t>(par + 0x444)), unsigned(ld<uint8_t>(par + 0x18)));
-                        }
-                        if ((h >> 58) == 0xc) {
-                            const int sc = std::min<int>(int16_t(ld<uint16_t>(ch + 0x374)), 64);
-                            for (int j = 0; j < sc; j++) {
-                                const uint64_t d = ld<uint64_t>(ch + 0x688 + 8ull * j);
-                                if (!d) continue;
-                                const int n = std::min<int>(int32_t(ld<uint32_t>(d + 8)), 64);
-                                const int64_t stride = int32_t(ld<uint32_t>(d + 4));
-                                const uint64_t arr = ld<uint64_t>(d + 0x10);
-                                for (int k = 0; k < n; k++) {
-                                    const uint64_t ob = ld<uint64_t>(arr + stride * k);
-                                    if (!ob) continue;
-                                    const uint64_t of = ld<uint64_t>(ob + 0x10);
-                                    if (!(of & 1)) log("p5r: res kid %d.%d.%d: obj=%llx type=%u f10=%llx q8=%llx NOT READY", i, j, k, (unsigned long long)ob, unsigned(ld<uint64_t>(ob) >> 58), (unsigned long long)of, (unsigned long long)ld<uint64_t>(ob + 8));
-                                }
-                            }
-                        }
-                    }
-                    log("p5r: res kid summary: %d children, %d ready, %d not ready, state=%u present=%llu", cnt, ready, notready, unsigned(ld<uint16_t>(e + 0x2d8)), (unsigned long long)pr);
-                };
-                {   // resource task states: log every change (data[0] is the state word of these tasks)
-                    static uint32_t last[4] = {0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu};
-                    static const char* nm[4] = {"resrc_cache", "bg env", "texture read(FLD)", "load_resident"};
-                    for (int k = 0; k < 4; k++) {
-                        if (!g_rtask[k]) continue;
-                        const uint64_t d = ld<uint64_t>(g_rtask[k] + 0x48);
-                        const uint32_t st = d ? ld<uint32_t>(d) : 0xfffffffeu;
-                        if (st != last[k]) { last[k] = st; log("p5r: rtask %s state=%u f4=%x present=%llu t=%.2f s", nm[k], st, d ? ld<uint32_t>(d + 4) : 0u, (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9); }
-                    }
-                }
-                {   // file-request timeline: every request in the loader list [[main+0x220a218]+0xf8] (next at +0xf8): log when it
-                    // first appears unfinished and every state change (state at +4, 0xc = done), plus the request the title child waits on
-                    static std::map<uint64_t, uint32_t> fseen;
-                    static uint64_t lastw = 0; static uint32_t lastws = 0xffffffffu;
-                    const uint64_t lroot = ld<uint64_t>(g_main_base + 0x220a218);
-                    uint64_t n = lroot ? ld<uint64_t>(lroot + 0xf8) : 0;
-                    int tot = 0;
-                    for (; n && tot < 600; n = ld<uint64_t>(n + 0xf8), tot++) {
-                        const uint32_t st = ld<uint32_t>(n + 4);
-                        auto it = fseen.find(n);
-                        if (it != fseen.end() && it->second == st) continue;
-                        if (it == fseen.end() && st == 0xc) { fseen[n] = st; continue; }   // already finished when first seen
-                        fseen[n] = st;
-                        char nm[104]; int k = 0;
-                        for (; k < 100; k++) { const char ch2 = char(ld<uint8_t>(n + 8 + k)); nm[k] = ch2; if (!ch2) break; }
-                        nm[k < 100 ? k : 99] = 0;
-                        log("p5r: freq %s node=%llx state=%u ref=%u h=%llx sz=%u b4=%02x present=%llu t=%.2f s path=%s", it == fseen.end() ? "new" : "chg", (unsigned long long)n, st, unsigned(ld<uint16_t>(n + 0x90)),
-                            (unsigned long long)ld<uint64_t>(n + 0xb0), unsigned(ld<uint32_t>(n + 0x88)), unsigned(ld<uint8_t>(n + 0xb8)), (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9, nm);
-                    }
-                    // the request the head job of the job queue waits on ([[child+0x268]])
-                    const uint64_t jt = ld<uint64_t>(g_main_base + 0x22cbb08);
-                    const uint64_t m = jt ? ld<uint64_t>(jt + 0x48) : 0;
-                    if (m) {
-                        const int32_t hd = ld<int32_t>(m + 0x6400), tl = ld<int32_t>(m + 0x6404);
-                        if (hd != tl) {
-                            const uint64_t a0 = ld<uint64_t>(m + 200ull * uint32_t(hd) + 0xa0);
-                            const uint64_t rs = a0 ? ld<uint64_t>(a0 + 0x268) : 0;
-                            const uint64_t rq = rs ? ld<uint64_t>(rs) : 0;
-                            const uint32_t rst = rq ? ld<uint32_t>(rq + 4) : 0xfffffffeu;
-                            if (rq != lastw || rst != lastws) { lastw = rq; lastws = rst; log("p5r: freq WAITED head=%d child=%llx slot268=%llx req=%llx state=%u present=%llu t=%.2f s", hd, (unsigned long long)a0, (unsigned long long)rs, (unsigned long long)rq, rst, (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9); }
-                        }
-                    }
-                }
-                const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
-                const uint64_t o58 = (q2b && ld<uint16_t>(q2b + 2) == 3) ? ld<uint64_t>(q2b + 0x58) : 0;
-                if (o58 && !(ld<uint8_t>(o58 + 0x10) & 1)) {
-                    if (w2 != o58) {
-                        w2 = o58;
-                        const uint64_t sib = ld<uint64_t>(q2b + 0xa0);
-                        if (sib) dump2(sib, "sibling +a0 (already ready)");
-                    }
-                    body_diff(w2);
-                    if (g_env_task) {   // the "bg env [RESRC MNG]" task (main+e2bbc0): state machine of the environment load
-                        static uint32_t last_es = 0xffffffffu; static uint64_t last_dump = 0;
-                        const uint64_t ed = ld<uint64_t>(g_env_task + 0x48);
-                        const uint32_t es = ed ? ld<uint32_t>(ed) : 0xfffffffeu;
-                        if (es != last_es || pr - last_dump >= 150) {
-                            last_es = es; last_dump = pr;
-                            const uint64_t rq = ed ? ld<uint64_t>(ed + 0x3d0) : 0;
-                            log("p5r: env task data=%llx state=%u f4=%x f10=%u f14=%u f1c=%u f20=%u req=%llx present=%llu", (unsigned long long)ed, es,
-                                ed ? ld<uint32_t>(ed + 4) : 0u, ed ? ld<uint32_t>(ed + 0x10) : 0u, ed ? ld<uint32_t>(ed + 0x14) : 0u,
-                                ed ? ld<uint32_t>(ed + 0x1c) : 0u, ed ? ld<uint32_t>(ed + 0x20) : 0u, (unsigned long long)rq, (unsigned long long)pr);
-                            if (rq) {
-                                char bb[220]; int n = 0;
-                                for (uint32_t j = 0; j < 0x40; j += 8) n += std::snprintf(bb + n, sizeof bb - n, " %016llx", (unsigned long long)ld<uint64_t>(rq + j));
-                                log("p5r: env req state=%u b8=%u q0..:%s", ld<uint32_t>(rq + 4), unsigned(ld<uint8_t>(rq + 0xb8)), bb);
-                            }
-                        }
-                    }
-                    if (pr - last_present >= 150) {
-                        last_present = pr;
-                        kids(w2);
-                        {
-                            // job queue manager ([[main+0x22cbb08]+0x48]): ring head/tail, busy flag, 16 in-flight slots, head job
-                            const uint64_t jt = ld<uint64_t>(g_main_base + 0x22cbb08);
-                            const uint64_t m = jt ? ld<uint64_t>(jt + 0x48) : 0;
-                            if (m) {
-                                const int32_t hd = ld<int32_t>(m + 0x6400), tl = ld<int32_t>(m + 0x6404);
-                                log("p5r: jobq task=%llx mgr=%llx head=%d tail=%d busy=%u present=%llu", (unsigned long long)jt, (unsigned long long)m, hd, tl, unsigned(ld<uint8_t>(m + 0x6408)), (unsigned long long)pr);
-                                int used = 0;
-                                for (int i = 0; i < 16; i++) {
-                                    const uint64_t o = ld<uint64_t>(m + 0x6410 + 8ull * i);
-                                    if (!o) continue;
-                                    used++;
-                                    log("p5r: jobq slot %d obj=%llx type=%u q8=%llx f10=%02x f18=%02x", i, (unsigned long long)o, unsigned(ld<uint64_t>(o) >> 58), (unsigned long long)ld<uint64_t>(o + 8), unsigned(ld<uint8_t>(o + 0x10)), unsigned(ld<uint8_t>(o + 0x18)));
-                                }
-                                if (hd != tl) {
-                                    const uint64_t j = m + 200ull * uint32_t(hd);
-                                    const uint64_t a0 = ld<uint64_t>(j + 0xa0);
-                                    log("p5r: jobq head job b0=%02x cb88=%llx cb90=%llx cb98=%llx a0=%llx a8=%llx b0f=%llx b8=%llx c0=%08x used=%d", unsigned(ld<uint8_t>(j)), (unsigned long long)(ld<uint64_t>(j + 0x88) - g_main_base), (unsigned long long)(ld<uint64_t>(j + 0x90) - g_main_base), (unsigned long long)(ld<uint64_t>(j + 0x98) - g_main_base), (unsigned long long)a0, (unsigned long long)ld<uint64_t>(j + 0xa8), (unsigned long long)ld<uint64_t>(j + 0xb0), (unsigned long long)ld<uint64_t>(j + 0xb8), unsigned(ld<uint32_t>(j + 0xc0)), used);
-                                    if (a0) log("p5r: jobq head obj type=%u q8=%llx f10=%02x f18=%02x", unsigned(ld<uint64_t>(a0) >> 58), (unsigned long long)ld<uint64_t>(a0 + 8), unsigned(ld<uint8_t>(a0 + 0x10)), unsigned(ld<uint8_t>(a0 + 0x18)));
-                                }
-                            }
-                        }
-                        log("p5r: res entry flags present=%llu f10=%llx f18=%llx f20=%llx +78=%llx +248=%llx +2d8=%llx +2e0=%llx", (unsigned long long)pr,
-                            (unsigned long long)ld<uint64_t>(w2 + 0x10), (unsigned long long)ld<uint64_t>(w2 + 0x18), (unsigned long long)ld<uint64_t>(w2 + 0x20),
-                            (unsigned long long)ld<uint64_t>(w2 + 0x78), (unsigned long long)ld<uint64_t>(w2 + 0x248), (unsigned long long)ld<uint64_t>(w2 + 0x2d8),
-                            (unsigned long long)ld<uint64_t>(w2 + 0x2e0));
-                    }
-                } else if (w2 && (ld<uint8_t>(w2 + 0x10) & 1)) {
-                    body_diff(w2);
-                    dump2(w2, "ready");
-                    w2 = 0;
-                }
-            }
-            static const uint32_t offs[] = {0x58, 0xa0, 0xa8, 0xb0, 0xb8, 0xc0, 0xc8, 0xd0, 0xd8, 0xe0, 0xe8};
-            if (q2 && ld<uint16_t>(q2 + 2) == 3)
-                for (uint32_t o : offs) {
-                    const uint64_t ob = ld<uint64_t>(q2 + o);
-                    static uint64_t s_dumped = 0, s_watch = 0;
-                    if (o == 0x58 && ob) {
-                        auto dump_entry = [&](const char* why) {
-                            log("p5r: res entry dump (%s) obj=%llx present=%llu", why, (unsigned long long)ob, (unsigned long long)g_frame.load());
-                            for (uint32_t k = 0; k < 0x300; k += 32) {
-                                char b[200]; int n = 0;
-                                for (uint32_t j = 0; j < 32; j += 8) n += std::snprintf(b + n, sizeof b - n, " %016llx", (unsigned long long)ld<uint64_t>(ob + k + j));
-                                log("p5r: res entry +%03x:%s", k, b);
-                            }
-                        };
-                        if (!(ld<uint8_t>(ob + 0x10) & 1)) {
-                            if (s_dumped != ob) { s_dumped = ob; dump_entry("first pending"); }
-                            s_watch = ob;
-                        } else if (s_watch == ob) { s_watch = 0; dump_entry("ready"); }
-                    }
-                    if (ob && !(ld<uint8_t>(ob + 0x10) & 1))
-                        log("p5r: res pending +%x obj=%llx q0=%llx q8=%llx q10=%llx q18=%llx q20=%llx q28=%llx", o, (unsigned long long)ob,
-                            (unsigned long long)ld<uint64_t>(ob), (unsigned long long)ld<uint64_t>(ob + 8), (unsigned long long)ld<uint64_t>(ob + 0x10),
-                            (unsigned long long)ld<uint64_t>(ob + 0x18), (unsigned long long)ld<uint64_t>(ob + 0x20), (unsigned long long)ld<uint64_t>(ob + 0x28));
-                }
-        }
-        {
-            const uint64_t gp = ld<uint64_t>(g_main_base + 0x22c8af0);
-            const uint64_t q = gp ? ld<uint64_t>(gp + 0x48) : 0;
-            log("p5r: title gate task %llx: counter=%d flags=%04x state=%u", (unsigned long long)gp, g_title_data ? int(ld<int16_t>(g_title_data + 0x138)) : -1,
-                q ? unsigned(ld<uint16_t>(q)) : 0u, q ? unsigned(ld<uint16_t>(q + 2)) : 0u);
-        }
-        log("p5r: title anim(%s) idx=%u sel=%u slot=%u cur=%.2f end=%.2f spd=%.3f ended=%u present=%llu t=%.2f s", lr == g_main_base + 0xcc2450 ? "242c" : "1f04", idx, sel, k, cur, end,
-            a ? ld<float>(a + 0x40) : 0.f, unsigned(c.x[0] & 1), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
-    }
-}
-
-// ui21: logs every change of the fade-finished result (main+ccbbc0) and the anim-done result (main+dfcb20) seen by TITLE_DRAW state 2.
-uint64_t g_fade_fn = 0, g_adone_fn = 0;
-void fade_probe(CPU& c) {
-    static int last = -1;
-    {
-        // pool assist: while TITLE_DRAW waits for the title resources (state 2 calls this every frame), run the jobs queued on the
-        // worker-pool queue 0 (main+0x2327000+0xa0, consumer main+fc5650 = the very function the game's own main thread uses to help
-        // when that queue is full) from this thread, so the model construction the title waits on does not depend on a worker waking.
-        static const bool on = !(std::getenv("NX_P5R_POOL_ASSIST") && std::getenv("NX_P5R_POOL_ASSIST")[0] == '0');
-        static int calls = 0; static uint64_t total = 0;
-        const uint64_t qp = (on && g_main_base) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
-        if (qp) {
-            int ran = 0;
-            for (int k = 0; k < 4; k++) {
-                CPU saved = c;
-                c.x[0] = qp;
-                c.x[31] = ((saved.x[31] - 0x400) & ~uint64_t(15));
-                call(c, g_main_base + 0xfc5650);
-                const bool did = (c.x[0] & 0xff) != 0;
-                c = saved;
-                if (!did) break;
-                ran++;
-            }
-            total += ran;
-            if (ran && calls++ < 40) log("p5r: pool assist ran %d job(s) (total %llu) present=%llu t=%.2f s", ran, (unsigned long long)total, (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+// Title load: TITLE_DRAW state 2 (main+cc1e7c) waits for the title resources through the fade-finished check (main+ccbbc0). The model
+// construction jobs that wait is for sit in worker-pool queue 0 (main+0x2327000+0xa0); the pool threads drain it slowly (the title
+// waited 18-30 s, 3-4 s when the game thread runs jobs too). Each call from that wait therefore also runs up to 4 queued jobs through
+// main+fc5650, the consumer the game's own main thread uses when that queue is full. NX_P5R_POOL_ASSIST=0 turns it off.
+uint64_t g_title_wait_fn = 0;
+void pool_assist_hook(CPU& c) {
+    static const bool on = !(std::getenv("NX_P5R_POOL_ASSIST") && std::getenv("NX_P5R_POOL_ASSIST")[0] == '0');
+    const uint64_t qp = (on && g_main_base && c.x[30] == g_main_base + 0xcc1e7c) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
+    if (qp) {
+        for (int k = 0; k < 4; k++) {
+            CPU saved = c;
+            c.x[0] = qp;
+            c.x[31] = ((saved.x[31] - 0x400) & ~uint64_t(15));
+            call(c, g_main_base + 0xfc5650);
+            const bool did = (c.x[0] & 0xff) != 0;
+            c = saved;
+            if (!did) break;
         }
     }
-    const uint64_t lr = c.x[30];
-    call(c, g_fade_fn);
-    if (g_main_base && lr == g_main_base + 0xcc1e7c && int(c.x[0] & 1) != last) {
-        last = int(c.x[0] & 1);
-        log("p5r: title fade-finished=%d present=%llu t=%.2f s", last, (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
-    }
-}
-// NX_P5R_TRACE_BOOT=1: the game's file request (main+aebaa0, x0 = path); logs the first 40 calls and every call that returns null
-uint64_t g_open_req = 0;
-void open_req_hook(CPU& c) {
-    static std::atomic<int> n{0};
-    std::string path;
-    if (const uint64_t p = c.x[0])
-        for (int k = 0; k < 160; k++) {
-            const char ch = char(ld<uint8_t>(p + k));
-            if (!ch) break;
-            path += (ch >= 32 && ch < 127) ? ch : '?';
-        }
-    call(c, g_open_req);
-    const uint64_t r = c.x[0];
-    const int k = n.fetch_add(1);
-    if (k < 250 && (!r || k < 40))
-        log("p5r: file request #%d %s -> %s present=%llu t=%.2f s", k, path.c_str(), r ? "ok" : "NULL", (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+    call(c, g_title_wait_fn);
 }
 
 void interval_setter_hook(CPU& c) {
@@ -1209,19 +933,16 @@ void game::after_init() {
 #endif
     if (m && std::getenv("NX_P5R_TRACE_BOOT") && std::getenv("NX_P5R_TRACE_BOOT")[0] == '1') {
         g_main_base = m->base;
-        g_fade_fn = hook_function(m->base + 0xccbbc0, fade_probe);
-        g_anim_ended = hook_function(m->base + 0xf64070, anim_end_probe);
-        log("p5r: anim end probe %d", g_anim_ended != 0);
         g_logo_proc = hook_function(m->base + 0xcb61e0, logo_probe);
         g_seq_proc = hook_function(m->base + 0xcb3c40, seq_probe);
         g_title_proc = hook_function(m->base + 0xcc0ef0, title_probe);
         log("p5r: state probes: logo %d, sequence %d, title %d", g_logo_proc != 0, g_seq_proc != 0, g_title_proc != 0);
         if ((g_task_create = hook_function(m->base + 0xfb8c70, task_create_hook))) log("p5r: task creation trace on");
         else log("p5r: task creation trace: the hook could not be installed");
-        if ((g_open_req = hook_function(m->base + 0xaebaa0, open_req_hook))) log("p5r: file request trace on");
     }
     if (m && (g_interval_setter = hook_function(m->base + 0x1048ee0, interval_setter_hook))) {
         g_main_base = m->base;
+        if (!(g_title_wait_fn = hook_function(m->base + 0xccbbc0, pool_assist_hook))) log("p5r: the title wait hook could not be installed");
         const char* dc = std::getenv("NX_P5R_DIST_CULL");
         if ((std::getenv("NX_P5R_CULL_CHECK") || (dc && dc[0] == '1')) &&
             !(g_cull_job = hook_function(m->base + 0xab0f50, cull_job_hook)))
