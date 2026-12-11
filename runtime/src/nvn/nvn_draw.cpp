@@ -1703,6 +1703,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         vp.x *= 0.75f, vp.y *= 0.75f, vp.width *= 0.75f, vp.height *= 0.75f;
         sc = {{sc.offset.x * 3 / 4, sc.offset.y * 3 / 4}, {sc.extent.width * 3 / 4, sc.extent.height * 3 / 4}};
     }
+    static thread_local bool s_mm_ended_draw = false;  // ui44: this draw is the first after the minimap's run (where the location card starts)
+    s_mm_ended_draw = false;
     // Minimap (palace, Mementos, city). NX_UW_HUD_MINIMAP_DX / NX_UW_HUD_MINIMAP_DY move it by that many pixels of the 1920x1080
     // UI space (right / down positive); both unset or 0 = untouched, and nothing below runs. The minimap is one unbroken run
     // of UI-pass draws. It starts at its 432-vertex circle mesh when that mesh has a real size (in battle, menus and cutscenes
@@ -1756,7 +1758,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     float b[4];
                     if (mm_box(432, b) && b[2] - b[0] >= 100.0f && b[3] - b[1] >= 100.0f) mm_active = true, mm_cy = 0.5f * (b[1] + b[3]);
                 }
-                if (mm_active && mm_seen_depth && !mm_depth) mm_active = false;
+                if (mm_active && mm_seen_depth && !mm_depth) mm_active = false, s_mm_ended_draw = true;
                 if (mm_active) {
                     if (mm_depth) mm_seen_depth = true;
                     bool full_screen = false;
@@ -1765,6 +1767,73 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         full_screen = mm_box(4, b) && (b[2] - b[0]) >= 1800.0f && (b[3] - b[1]) >= 1000.0f;
                     }
                     if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy + ((s_mm_ref > 0.0f && mm_cy > 0.0f) ? std::max(-200.0f, std::min(200.0f, s_mm_ref - mm_cy)) : 0.0f);
+                }
+            }
+        }
+    }
+    // Location card ("Shibuya Central Street", "1st Exhibition Room", "Mementos Entrance"). NX_UW_HUD_LOCATION_DX / NX_UW_HUD_LOCATION_DY move it
+    // by that many pixels of the 1920x1080 UI space (right / down positive); both unset or 0 = untouched. The game draws it right after the
+    // minimap (see above): it is the run of draws without depth test that starts with the first draw after the minimap's run and goes on
+    // while the draws lie on the right half of the UI (first vertices at x >= 900; the calendar card that follows starts on the left).
+    // NX_UW_HUD_LOG=1 lists the draws of the run (shader, vertex count, box, texture) for the first frames, to refine the rule.
+    {
+        static const float s_cd_dx = std::getenv("NX_UW_HUD_LOCATION_DX") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DX"))) : 0.0f;
+        static const float s_cd_dy = std::getenv("NX_UW_HUD_LOCATION_DY") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DY"))) : 0.0f;
+        static const bool s_cd_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
+        if (g_uw_wide && (s_cd_dx != 0.0f || s_cd_dy != 0.0f || s_cd_log) && t.color_count && t.colors[0] &&
+            (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
+            const GpuImage* cd_img = image_of(t.colors[0]);
+            if (cd_img && cd_img->ui_final) {
+                static thread_local uint64_t cd_frame = ~0ull;
+                static thread_local bool cd_active = false;
+                static thread_local int cd_logged = 0;
+                const uint64_t cd_now = g_frame.load();
+                if (cd_frame != cd_now) cd_frame = cd_now, cd_active = false;
+                const uint64_t cd_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                const bool cd_depth = g_state.depth.depth_test != 0;
+                if (s_mm_ended_draw && !cd_depth) cd_active = true;
+                if (cd_active) {
+                    float b[4] = {0, 0, 0, 0};
+                    bool ok = false;
+                    if (cd_count > 0 && cd_count <= 512 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                        const VertexAttrib& va = g_state.attribs[0];
+                        const VkFormat vf = vk_vertex_format(va.format);
+                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                            va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint32_t stride = g_state.streams[va.stream].stride;
+                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                            if (base && (!indexed || (ib && isz && isz <= 4))) {
+                                b[0] = b[1] = 1e30f, b[2] = b[3] = -1e30f;
+                                ok = true;
+                                for (uint64_t k = 0; k < cd_count && ok; k++) {
+                                    uint32_t vi = 0;
+                                    if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                                    else vi = uint32_t(c.i[0] + int32_t(k));
+                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                    float xy[2];
+                                    if (off + 8 > vb.size) { ok = false; break; }
+                                    std::memcpy(xy, base + off, 8);
+                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                                    b[0] = std::min(b[0], xy[0]), b[2] = std::max(b[2], xy[0]), b[1] = std::min(b[1], xy[1]), b[3] = std::max(b[3], xy[1]);
+                                }
+                            }
+                        }
+                    }
+                    if (cd_depth || (ok && b[0] < 900.0f)) cd_active = false;  // the run is over
+                    else {
+                        vp.x += s_cd_dx, vp.y += s_cd_dy;
+                        if (s_cd_log && cd_logged < 120) {
+                            cd_logged++;
+                            uint32_t tw = 0, th = 0;
+                            for (const ResolvedTexture& r : g_textures.resolved)
+                                if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
+                            log("hud card f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f%s tex %ux%u", (unsigned long long)cd_now, (unsigned long long)cd_count,
+                                vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)", tw, th);
+                        }
+                    }
                 }
             }
         }
