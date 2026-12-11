@@ -1831,20 +1831,21 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     {
         static const float s_cd_dx = std::getenv("NX_UW_HUD_LOCATION_DX") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DX"))) : 0.0f;
         static const float s_cd_dy = std::getenv("NX_UW_HUD_LOCATION_DY") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DY"))) : 0.0f;
+        static const float s_cd_ref = std::getenv("NX_UW_LOCATION_Y") ? float(std::atof(std::getenv("NX_UW_LOCATION_Y"))) : 652.0f;
         static const bool s_cd_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
-        if (g_uw_wide && (s_cd_dx != 0.0f || s_cd_dy != 0.0f || s_cd_log) && t.color_count && t.colors[0] &&
+        if (g_uw_wide && (s_cd_dx != 0.0f || s_cd_dy != 0.0f || s_cd_ref > 0.0f || s_cd_log) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
             const GpuImage* cd_img = image_of(t.colors[0]);
             if (cd_img && cd_img->ui_final) {
                 static thread_local uint64_t cd_frame = ~0ull;
                 static thread_local bool cd_active = false;
+                static thread_local float cd_y0 = 0.0f;  // y of the card's fill quad this time
                 static thread_local int cd_logged = 0;
                 const uint64_t cd_now = g_frame.load();
                 if (cd_frame != cd_now) cd_frame = cd_now, cd_active = false;
                 const uint64_t cd_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool cd_depth = g_state.depth.depth_test != 0;
-                if (s_mm_ended_draw && !cd_depth) cd_active = true;
-                if (cd_active) {
+                if (!cd_depth && (cd_active || cd_count == 4)) {
                     float b[4] = {0, 0, 0, 0};
                     bool ok = false;
                     if (cd_count > 0 && cd_count <= 512 && !g_state.attribs.empty() && !g_state.streams.empty()) {
@@ -1874,9 +1875,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             }
                         }
                     }
+                    if (!cd_active && ok && cd_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs((b[2] - b[0]) - 735.0f) < 3.0f &&
+                        std::fabs((b[3] - b[1]) - 330.0f) < 3.0f)
+                        cd_active = true, cd_y0 = b[1];
                     if (cd_depth || !ok || b[0] < 900.0f || b[1] < 600.0f) cd_active = false;  // the run is over
                     else {
-                        vp.x += s_cd_dx, vp.y += s_cd_dy;
+                        if (cd_active) vp.x += s_cd_dx, vp.y += s_cd_dy + ((s_cd_ref > 0.0f && cd_y0 > 0.0f) ? std::max(-250.0f, std::min(250.0f, s_cd_ref - cd_y0)) : 0.0f);
                         if (s_cd_log && cd_logged < 120) {
                             cd_logged++;
                             uint32_t tw = 0, th = 0;

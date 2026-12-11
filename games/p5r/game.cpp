@@ -558,6 +558,8 @@ void pool_assist_hook(CPU& c) {
     static const bool on = !(std::getenv("NX_P5R_POOL_ASSIST") && std::getenv("NX_P5R_POOL_ASSIST")[0] == '0');
     const uint64_t qp = (on && g_main_base) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
     if (qp) {
+        static uint64_t total = 0;
+        int ran = 0;
         for (int k = 0; k < 4; k++) {
             CPU saved = c;
             c.x[0] = qp;
@@ -566,7 +568,11 @@ void pool_assist_hook(CPU& c) {
             const bool did = (c.x[0] & 0xff) != 0;
             c = saved;
             if (!did) break;
+            ran++;
         }
+        if (ran && (total == 0 || total / 500 != (total + ran) / 500))
+            log("p5r: pool assist ran %d job(s) (total %llu) present=%llu", ran, (unsigned long long)(total + ran), (unsigned long long)g_frame.load());
+        total += ran;
     }
     call(c, g_title_wait_fn);
 }
@@ -944,6 +950,7 @@ void game::after_init() {
     if (m && (g_interval_setter = hook_function(m->base + 0x1048ee0, interval_setter_hook))) {
         g_main_base = m->base;
         if (!(g_title_wait_fn = hook_function(m->base + 0xccbbc0, pool_assist_hook))) log("p5r: the title wait hook could not be installed");
+        else log("p5r: title wait hook installed");
         const char* dc = std::getenv("NX_P5R_DIST_CULL");
         if ((std::getenv("NX_P5R_CULL_CHECK") || (dc && dc[0] == '1')) &&
             !(g_cull_job = hook_function(m->base + 0xab0f50, cull_job_hook)))
