@@ -1,4 +1,4 @@
-// Persona 5 Royal (01005CA01580E000, 1.0.2, BID D4B150B29A931CD3): what the shared runtime needs to know about the
+#include <map>\n// Persona 5 Royal (01005CA01580E000, 1.0.2, BID D4B150B29A931CD3): what the shared runtime needs to know about the
 // game, and what only P5R needs. The game draws through NVN (Atlus' GFD engine); its shaders live in the GFD shader
 // caches BASE/GFDNXHHPRESET*.GSC of ALL_USEU.CPK (tools/gsc_shaders.py). Notes: games/p5r/PROGRESO.md.
 #include <algorithm>
@@ -661,6 +661,39 @@ void anim_end_probe(CPU& c) {
                         const uint64_t d = ld<uint64_t>(g_rtask[k] + 0x48);
                         const uint32_t st = d ? ld<uint32_t>(d) : 0xfffffffeu;
                         if (st != last[k]) { last[k] = st; log("p5r: rtask %s state=%u f4=%x present=%llu t=%.2f s", nm[k], st, d ? ld<uint32_t>(d + 4) : 0u, (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9); }
+                    }
+                }
+                {   // file-request timeline: every request in the loader list [[main+0x220a218]+0xf8] (next at +0xf8): log when it
+                    // first appears unfinished and every state change (state at +4, 0xc = done), plus the request the title child waits on
+                    static std::map<uint64_t, uint32_t> fseen;
+                    static uint64_t lastw = 0; static uint32_t lastws = 0xffffffffu;
+                    const uint64_t lroot = ld<uint64_t>(g_main_base + 0x220a218);
+                    uint64_t n = lroot ? ld<uint64_t>(lroot + 0xf8) : 0;
+                    int tot = 0;
+                    for (; n && tot < 600; n = ld<uint64_t>(n + 0xf8), tot++) {
+                        const uint32_t st = ld<uint32_t>(n + 4);
+                        auto it = fseen.find(n);
+                        if (it != fseen.end() && it->second == st) continue;
+                        if (it == fseen.end() && st == 0xc) { fseen[n] = st; continue; }   // already finished when first seen
+                        fseen[n] = st;
+                        char nm[104]; int k = 0;
+                        for (; k < 100; k++) { const char ch2 = char(ld<uint8_t>(n + 8 + k)); nm[k] = ch2; if (!ch2) break; }
+                        nm[k < 100 ? k : 99] = 0;
+                        log("p5r: freq %s node=%llx state=%u ref=%u h=%llx sz=%u b4=%02x present=%llu t=%.2f s path=%s", it == fseen.end() ? "new" : "chg", (unsigned long long)n, st, unsigned(ld<uint16_t>(n + 0x90)),
+                            (unsigned long long)ld<uint64_t>(n + 0xb0), unsigned(ld<uint32_t>(n + 0x88)), unsigned(ld<uint8_t>(n + 0xb8)), (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9, nm);
+                    }
+                    // the request the head job of the job queue waits on ([[child+0x268]])
+                    const uint64_t jt = ld<uint64_t>(g_main_base + 0x22cbb08);
+                    const uint64_t m = jt ? ld<uint64_t>(jt + 0x48) : 0;
+                    if (m) {
+                        const int32_t hd = ld<int32_t>(m + 0x6400), tl = ld<int32_t>(m + 0x6404);
+                        if (hd != tl) {
+                            const uint64_t a0 = ld<uint64_t>(m + 200ull * uint32_t(hd) + 0xa0);
+                            const uint64_t rs = a0 ? ld<uint64_t>(a0 + 0x268) : 0;
+                            const uint64_t rq = rs ? ld<uint64_t>(rs) : 0;
+                            const uint32_t rst = rq ? ld<uint32_t>(rq + 4) : 0xfffffffeu;
+                            if (rq != lastw || rst != lastws) { lastw = rq; lastws = rst; log("p5r: freq WAITED head=%d child=%llx slot268=%llx req=%llx state=%u present=%llu t=%.2f s", hd, (unsigned long long)a0, (unsigned long long)rs, (unsigned long long)rq, rst, (unsigned long long)pr, double(plat::monotonic_ns()) / 1e9); }
+                        }
                     }
                 }
                 const uint64_t q2b = gp2 ? ld<uint64_t>(gp2 + 0x48) : 0;
