@@ -798,6 +798,29 @@ void anim_end_probe(CPU& c) {
 uint64_t g_fade_fn = 0, g_adone_fn = 0;
 void fade_probe(CPU& c) {
     static int last = -1;
+    {
+        // pool assist: while TITLE_DRAW waits for the title resources (state 2 calls this every frame), run the jobs queued on the
+        // worker-pool queue 0 (main+0x2327000+0xa0, consumer main+fc5650 = the very function the game's own main thread uses to help
+        // when that queue is full) from this thread, so the model construction the title waits on does not depend on a worker waking.
+        static const bool on = !(std::getenv("NX_P5R_POOL_ASSIST") && std::getenv("NX_P5R_POOL_ASSIST")[0] == '0');
+        static int calls = 0; static uint64_t total = 0;
+        const uint64_t qp = (on && g_main_base) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
+        if (qp) {
+            int ran = 0;
+            for (int k = 0; k < 4; k++) {
+                CPU saved = c;
+                c.x[0] = qp;
+                c.x[31] = ((saved.x[31] - 0x400) & ~uint64_t(15));
+                call(c, g_main_base + 0xfc5650);
+                const bool did = (c.x[0] & 0xff) != 0;
+                c = saved;
+                if (!did) break;
+                ran++;
+            }
+            total += ran;
+            if (ran && calls++ < 40) log("p5r: pool assist ran %d job(s) (total %llu) present=%llu t=%.2f s", ran, (unsigned long long)total, (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+        }
+    }
     const uint64_t lr = c.x[30];
     call(c, g_fade_fn);
     if (g_main_base && lr == g_main_base + 0xcc1e7c && int(c.x[0] & 1) != last) {
