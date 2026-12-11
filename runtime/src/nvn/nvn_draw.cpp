@@ -1771,6 +1771,58 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
+    // NX_UW_UIDUMP=1: one frame in 300, every draw into the UI target in the order of the game: "ui f<frame> #<index> dt<depth test> vs <hash>
+    // n <vertices> box <x0 y0 x1 y1 of the first attribute, UI units> tex <size of the last texture>". For finding what each HUD element is.
+    {
+        static const bool s_ud_on = std::getenv("NX_UW_UIDUMP") && std::getenv("NX_UW_UIDUMP")[0] == '1';
+        if (s_ud_on && g_uw_wide && t.color_count && t.colors[0]) {
+            const GpuImage* ud_img = image_of(t.colors[0]);
+            if (ud_img && ud_img->ui_final) {
+                static thread_local uint64_t ud_frame = ~0ull;
+                static thread_local int ud_idx = 0;
+                const uint64_t ud_now = g_frame.load();
+                if (ud_frame != ud_now) ud_frame = ud_now, ud_idx = 0;
+                if (ud_now % 300 == 0) {
+                    const uint64_t ud_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                    float b[4] = {0, 0, 0, 0};
+                    bool ok = false;
+                    if (ud_count > 0 && ud_count <= 600 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                        const VertexAttrib& va = g_state.attribs[0];
+                        const VkFormat vf = vk_vertex_format(va.format);
+                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                            va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint32_t stride = g_state.streams[va.stream].stride;
+                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                            if (base && (!indexed || (ib && isz && isz <= 4))) {
+                                b[0] = b[1] = 1e30f, b[2] = b[3] = -1e30f;
+                                ok = true;
+                                for (uint64_t k = 0; k < ud_count && ok; k++) {
+                                    uint32_t vi = 0;
+                                    if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                                    else vi = uint32_t(c.i[0] + int32_t(k));
+                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                    float xy[2];
+                                    if (off + 8 > vb.size) { ok = false; break; }
+                                    std::memcpy(xy, base + off, 8);
+                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                                    b[0] = std::min(b[0], xy[0]), b[2] = std::max(b[2], xy[0]), b[1] = std::min(b[1], xy[1]), b[3] = std::max(b[3], xy[1]);
+                                }
+                            }
+                        }
+                    }
+                    uint32_t tw = 0, th = 0;
+                    for (const ResolvedTexture& r : g_textures.resolved)
+                        if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
+                    log("ui f%llu #%d dt%d vs %.8s n %llu box %.0f %.0f %.0f %.0f%s tex %ux%u", (unsigned long long)ud_now, ud_idx, g_state.depth.depth_test ? 1 : 0,
+                        vs->hash.c_str(), (unsigned long long)ud_count, double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)", tw, th);
+                }
+                ud_idx++;
+            }
+        }
+    }
     // Location card ("Shibuya Central Street", "1st Exhibition Room", "Mementos Entrance"). NX_UW_HUD_LOCATION_DX / NX_UW_HUD_LOCATION_DY move it
     // by that many pixels of the 1920x1080 UI space (right / down positive); both unset or 0 = untouched. The game draws it right after the
     // minimap (see above): it is the run of draws without depth test that starts with the first draw after the minimap's run and goes on
@@ -1822,7 +1874,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             }
                         }
                     }
-                    if (cd_depth || (ok && b[0] < 900.0f)) cd_active = false;  // the run is over
+                    if (cd_depth || !ok || b[0] < 900.0f || b[1] < 600.0f) cd_active = false;  // the run is over
                     else {
                         vp.x += s_cd_dx, vp.y += s_cd_dy;
                         if (s_cd_log && cd_logged < 120) {
