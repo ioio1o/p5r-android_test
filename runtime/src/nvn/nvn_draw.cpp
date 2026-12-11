@@ -1712,12 +1712,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     {
         static const float s_mm_dx = std::getenv("NX_UW_HUD_MINIMAP_DX") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DX"))) : 0.0f;
         static const float s_mm_dy = std::getenv("NX_UW_HUD_MINIMAP_DY") ? float(std::atof(std::getenv("NX_UW_HUD_MINIMAP_DY"))) : 0.0f;
-        if (g_uw_wide && (s_mm_dx != 0.0f || s_mm_dy != 0.0f) && t.color_count && t.colors[0] &&
+        static const float s_mm_ref = std::getenv("NX_UW_MINIMAP_Y") ? float(std::atof(std::getenv("NX_UW_MINIMAP_Y"))) : 712.5f;
+        if (g_uw_wide && (s_mm_dx != 0.0f || s_mm_dy != 0.0f || s_mm_ref > 0.0f) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
             const GpuImage* mm_img = image_of(t.colors[0]);
             if (mm_img && mm_img->ui_final) {
                 static thread_local uint64_t mm_frame = ~0ull;
                 static thread_local bool mm_active = false, mm_seen_depth = false;
+                static thread_local float mm_cy = 0.0f;  // y of the circle's centre this time
                 const uint64_t mm_now = g_frame.load();
                 if (mm_frame != mm_now) mm_frame = mm_now, mm_active = false, mm_seen_depth = false;
                 const uint64_t mm_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
@@ -1752,7 +1754,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 };
                 if (!mm_active && mm_count == 432 && vs->hash.compare(0, 8, "6b3a35b4") == 0) {
                     float b[4];
-                    if (mm_box(432, b) && b[2] - b[0] >= 100.0f && b[3] - b[1] >= 100.0f) mm_active = true;
+                    if (mm_box(432, b) && b[2] - b[0] >= 100.0f && b[3] - b[1] >= 100.0f) mm_active = true, mm_cy = 0.5f * (b[1] + b[3]);
                 }
                 if (mm_active && mm_seen_depth && !mm_depth) mm_active = false;
                 if (mm_active) {
@@ -1762,7 +1764,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         float b[4];
                         full_screen = mm_box(4, b) && (b[2] - b[0]) >= 1800.0f && (b[3] - b[1]) >= 1000.0f;
                     }
-                    if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy;
+                    if (!full_screen) vp.x += s_mm_dx, vp.y += s_mm_dy + ((s_mm_ref > 0.0f && mm_cy > 0.0f) ? std::max(-200.0f, std::min(200.0f, s_mm_ref - mm_cy)) : 0.0f);
                 }
             }
         }
