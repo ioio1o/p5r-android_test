@@ -573,6 +573,10 @@ void pool_assist_hook(CPU& c) {
         if (ran && (total == 0 || total / 500 != (total + ran) / 500))
             log("p5r: pool assist ran %d job(s) (total %llu) present=%llu", ran, (unsigned long long)(total + ran), (unsigned long long)g_frame.load());
         total += ran;
+        static uint64_t hc = 0; static int pl = 0;
+        const uint64_t pr = (uint64_t)g_frame.load();
+        if ((hc++ % 40) == 0 && pr >= 380 && pr < 1300 && pl++ < 40)
+            log("p5r: pool assist queue %llx deq %llx enq %llx calls %llu ran %d total %llu present=%llu", (unsigned long long)qp, (unsigned long long)ld<uint64_t>(qp), (unsigned long long)ld<uint64_t>(qp + 0x20), (unsigned long long)hc, ran, (unsigned long long)total, (unsigned long long)pr);
     }
     call(c, g_title_wait_fn);
 }

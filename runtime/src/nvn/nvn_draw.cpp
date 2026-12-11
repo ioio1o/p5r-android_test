@@ -1816,7 +1816,8 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     uint32_t tw = 0, th = 0;
                     for (const ResolvedTexture& r : g_textures.resolved)
                         if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
-                    log("ui f%llu #%d dt%d vs %.8s n %llu box %.0f %.0f %.0f %.0f%s tex %ux%u", (unsigned long long)ud_now, ud_idx, g_state.depth.depth_test ? 1 : 0,
+                    log("ui f%llu #%d dt%d st%d f%u r%u m%02x p%u vs %.8s n %llu box %.0f %.0f %.0f %.0f%s tex %ux%u", (unsigned long long)ud_now, ud_idx, g_state.depth.depth_test ? 1 : 0,
+                        int(g_state.depth.stencil_test), unsigned(g_state.depth.stencil_func[0]), unsigned(g_state.stencil_ref[0]), unsigned(g_state.stencil_write_mask[0]), unsigned(g_state.depth.depth_pass[0]),
                         vs->hash.c_str(), (unsigned long long)ud_count, double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)", tw, th);
                 }
                 ud_idx++;
