@@ -2014,11 +2014,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             if (u2_img && u2_img->ui_final) {
                 static thread_local uint64_t u2_frame = ~0ull, u2_sig = 0, u2_prev_sig = 0;
                 static thread_local std::vector<std::string> u2_lines, u2_prev_lines;
-                static thread_local int u2_logged = 0;
+                static thread_local int u2_logged = 0, u2_same = 0;
                 const uint64_t u2_now = g_frame.load();
                 if (u2_frame != u2_now) {
                     if (u2_frame != ~0ull) {
-                        if (u2_frame >= 600 && u2_prev_sig && u2_sig != u2_prev_sig && u2_logged < 14) {
+                        if (u2_same >= 20 && u2_sig != u2_prev_sig && u2_logged < 30) {
                             u2_logged++;
                             log("ui2 CHANGE f%llu draws %zu (before %zu)", (unsigned long long)u2_frame, u2_lines.size(), u2_prev_lines.size());
                             int shown = 0;
@@ -2028,14 +2028,52 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                 if (a2 != b2) log("ui2 f%llu %s | was %s", (unsigned long long)u2_frame, a2.c_str(), b2.c_str()), shown++;
                             }
                         }
+                        u2_same = (u2_sig == u2_prev_sig) ? u2_same + 1 : 0;
                         u2_prev_sig = u2_sig;
                         u2_prev_lines.swap(u2_lines);
                     }
                     u2_frame = u2_now, u2_sig = 1469598103934665603ull, u2_lines.clear();
                 }
-                char u2_buf[160];
-                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
-                              vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height);
+                int u2_bx[4] = {0, 0, 0, 0};
+                bool u2_ok = false;
+                {   // bounding box of the first attribute (UI units), in steps of 16
+                    const uint64_t u2_n = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
+                    if (u2_n > 0 && u2_n <= 600 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                        const VertexAttrib& va = g_state.attribs[0];
+                        const VkFormat vf = vk_vertex_format(va.format);
+                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                            va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint32_t stride = g_state.streams[va.stream].stride;
+                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                            if (base && (!indexed || (ib && isz && isz <= 4))) {
+                                float b[4] = {1e30f, 1e30f, -1e30f, -1e30f};
+                                bool good = true;
+                                for (uint64_t k = 0; k < u2_n && good; k++) {
+                                    uint32_t vi = 0;
+                                    if (indexed) std::memcpy(&vi, ib + k * isz, isz), vi = uint32_t(int32_t(vi) + c.i[1]);
+                                    else vi = uint32_t(c.i[0] + int32_t(k));
+                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                    if (off + 8 > vb.size) { good = false; break; }
+                                    float xy[2];
+                                    std::memcpy(xy, base + off, 8);
+                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { good = false; break; }
+                                    b[0] = std::min(b[0], xy[0]), b[2] = std::max(b[2], xy[0]), b[1] = std::min(b[1], xy[1]), b[3] = std::max(b[3], xy[1]);
+                                }
+                                if (good) {
+                                    u2_ok = true;
+                                    for (int q = 0; q < 4; q++) u2_bx[q] = int(std::floor(b[q] / 16.0f)) * 16;
+                                }
+                            }
+                        }
+                    }
+                }
+                char u2_buf[200];
+                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f box %d %d %d %d%s", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
+                              vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height,
+                              u2_bx[0], u2_bx[1], u2_bx[2], u2_bx[3], u2_ok ? "" : " (unread)");
                 for (const char* q = u2_buf; *q; q++) u2_sig = (u2_sig ^ uint8_t(*q)) * 1099511628211ull;
                 if (u2_lines.size() < 700) u2_lines.emplace_back(u2_buf);
             }
