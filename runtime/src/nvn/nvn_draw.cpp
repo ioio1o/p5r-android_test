@@ -2005,6 +2005,42 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
+    {   // NX_UW_UIDUMP=2: catches the frames where the UI pass differs from the frame before. Every UI-target draw is noted as
+        // "#<index> dt<depth test> <shader> n <vertices> vp <x y w h as finally set>" (after every shift of the minimap and the card), a frame
+        // is hashed from them, and when a frame's hash differs from the previous frame's, the lines that differ are logged ("ui2 f<frame> ...").
+        static const bool s_u2 = std::getenv("NX_UW_UIDUMP") && std::getenv("NX_UW_UIDUMP")[0] == '2';
+        if (s_u2 && g_uw_wide && t.color_count && t.colors[0]) {
+            const GpuImage* u2_img = image_of(t.colors[0]);
+            if (u2_img && u2_img->ui_final) {
+                static thread_local uint64_t u2_frame = ~0ull, u2_sig = 0, u2_prev_sig = 0;
+                static thread_local std::vector<std::string> u2_lines, u2_prev_lines;
+                static thread_local int u2_logged = 0;
+                const uint64_t u2_now = g_frame.load();
+                if (u2_frame != u2_now) {
+                    if (u2_frame != ~0ull) {
+                        if (u2_frame >= 600 && u2_prev_sig && u2_sig != u2_prev_sig && u2_logged < 14) {
+                            u2_logged++;
+                            log("ui2 CHANGE f%llu draws %zu (before %zu)", (unsigned long long)u2_frame, u2_lines.size(), u2_prev_lines.size());
+                            int shown = 0;
+                            for (size_t k = 0; k < std::max(u2_lines.size(), u2_prev_lines.size()) && shown < 60; k++) {
+                                const std::string a2 = k < u2_lines.size() ? u2_lines[k] : std::string("-");
+                                const std::string b2 = k < u2_prev_lines.size() ? u2_prev_lines[k] : std::string("-");
+                                if (a2 != b2) log("ui2 f%llu %s | was %s", (unsigned long long)u2_frame, a2.c_str(), b2.c_str()), shown++;
+                            }
+                        }
+                        u2_prev_sig = u2_sig;
+                        u2_prev_lines.swap(u2_lines);
+                    }
+                    u2_frame = u2_now, u2_sig = 1469598103934665603ull, u2_lines.clear();
+                }
+                char u2_buf[160];
+                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
+                              vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height);
+                for (const char* q = u2_buf; *q; q++) u2_sig = (u2_sig ^ uint8_t(*q)) * 1099511628211ull;
+                if (u2_lines.size() < 700) u2_lines.emplace_back(u2_buf);
+            }
+        }
+    }
     vp.y += vp.height, vp.height = -vp.height;
     set_dynamic(cb, vp, sc, tt, mode, indexed, tex_empty);
 
