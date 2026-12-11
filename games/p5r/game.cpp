@@ -548,14 +548,15 @@ void logo_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "LOGO
 void seq_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "GAME_SEQUENCE", g_seq_proc, a, b); }
 void title_probe(CPU& c) { static uint32_t a = ~0u, b = ~0u; state_probe(c, "TITLE_DRAW", g_title_proc, a, b); }
 
-// Title load: TITLE_DRAW state 2 (main+cc1e7c) waits for the title resources through the fade-finished check (main+ccbbc0). The model
+// Title load: TITLE_DRAW state 2 (main+cc1e7c) waits for the title resources through the fade-finished check (main+ccbbc0), which other
+// boot tasks call too, from about 100 presents earlier; the assist runs on every call (restricted to the title wait it did nothing). The model
 // construction jobs that wait is for sit in worker-pool queue 0 (main+0x2327000+0xa0); the pool threads drain it slowly (the title
 // waited 18-30 s, 3-4 s when the game thread runs jobs too). Each call from that wait therefore also runs up to 4 queued jobs through
 // main+fc5650, the consumer the game's own main thread uses when that queue is full. NX_P5R_POOL_ASSIST=0 turns it off.
 uint64_t g_title_wait_fn = 0;
 void pool_assist_hook(CPU& c) {
     static const bool on = !(std::getenv("NX_P5R_POOL_ASSIST") && std::getenv("NX_P5R_POOL_ASSIST")[0] == '0');
-    const uint64_t qp = (on && g_main_base && c.x[30] == g_main_base + 0xcc1e7c) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
+    const uint64_t qp = (on && g_main_base) ? ld<uint64_t>(g_main_base + 0x2327000 + 0xa0) : 0;
     if (qp) {
         for (int k = 0; k < 4; k++) {
             CPU saved = c;
