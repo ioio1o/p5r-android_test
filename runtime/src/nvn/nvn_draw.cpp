@@ -2035,6 +2035,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     u2_frame = u2_now, u2_sig = 1469598103934665603ull, u2_lines.clear();
                 }
                 int u2_bx[4] = {0, 0, 0, 0};
+                uint64_t u2_h = 1469598103934665603ull;
                 bool u2_ok = false;
                 {   // bounding box of the first attribute (UI units), in steps of 16
                     const uint64_t u2_n = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
@@ -2060,6 +2061,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     float xy[2];
                                     std::memcpy(xy, base + off, 8);
                                     if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { good = false; break; }
+                                    { uint32_t hb[2]; std::memcpy(hb, xy, 8); u2_h = (u2_h ^ hb[0]) * 1099511628211ull; u2_h = (u2_h ^ hb[1]) * 1099511628211ull; }
                                     b[0] = std::min(b[0], xy[0]), b[2] = std::max(b[2], xy[0]), b[1] = std::min(b[1], xy[1]), b[3] = std::max(b[3], xy[1]);
                                 }
                                 if (good) {
@@ -2075,6 +2077,32 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                               vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height,
                               u2_bx[0], u2_bx[1], u2_bx[2], u2_bx[3], u2_ok ? "" : " (unread)");
                 for (const char* q = u2_buf; *q; q++) u2_sig = (u2_sig ^ uint8_t(*q)) * 1099511628211ull;
+                {
+                    static thread_local std::vector<uint64_t> u3_prev(700, 0);
+                    static thread_local std::vector<uint16_t> u3_cnt(700, 0);
+                    static thread_local std::vector<std::string> u3_desc(700);
+                    static thread_local uint64_t u3_win = ~0ull;
+                    const uint64_t w3 = u2_now / 300;
+                    if (u3_win != w3) {
+                        if (u3_win != ~0ull) {
+                            std::string out3;
+                            int shown3 = 0;
+                            for (size_t i = 0; i < 700 && shown3 < 70; i++)
+                                if (u3_cnt[i]) out3 += " " + std::to_string(i) + ":" + std::to_string(u3_cnt[i]) + "(" + u3_desc[i] + ")", shown3++;
+                            log("ui3 f%llu changed%s", (unsigned long long)u2_now, out3.empty() ? " none" : out3.c_str());
+                        }
+                        u3_win = w3;
+                        std::fill(u3_cnt.begin(), u3_cnt.end(), uint16_t(0));
+                    }
+                    const size_t ix3 = u2_lines.size();
+                    if (ix3 < 700 && u2_ok) {
+                        if (u3_prev[ix3] && u3_prev[ix3] != u2_h && u3_cnt[ix3] < 65000) u3_cnt[ix3]++;
+                        u3_prev[ix3] = u2_h;
+                        char d3[40];
+                        std::snprintf(d3, sizeof d3, "%.8s/n%llu", vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])));
+                        u3_desc[ix3] = d3;
+                    }
+                }
                 if (u2_lines.size() < 700) u2_lines.emplace_back(u2_buf);
             }
         }
