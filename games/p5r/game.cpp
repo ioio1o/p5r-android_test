@@ -526,7 +526,7 @@ void task_create_hook(CPU& c) {
             }
         if (name == "battle" || name == "fld_battle") {
             if (!nx::nvn::g_uw_battle.exchange(1)) log("p5r: battle on at present=%llu", (unsigned long long)g_frame.load());
-        } else if (name == "fld_main") {
+        } else if (name == "fld_main" || name == "fld_battle_end") {
             if (nx::nvn::g_uw_battle.exchange(0)) log("p5r: battle off at present=%llu", (unsigned long long)g_frame.load());
         } else if (nx::nvn::g_uw_battle.load() && after.load() < 300) {
             // what the game creates while the flag is on: shows what marks the end of a battle
