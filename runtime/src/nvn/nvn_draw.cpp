@@ -1902,17 +1902,17 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
-    // Date card (calendar, weather: top left) and objective card (top right). Each can be moved on its own:
+    // Date card (calendar, weather: top left) and objective card (top right). Each moves on its own:
     //   NX_UW_HUD_DATE_DX / NX_UW_HUD_DATE_DY            the date card
     //   NX_UW_HUD_OBJECTIVE_DX / NX_UW_HUD_OBJECTIVE_DY  the objective card
-    // in the same units as NX_UW_HUD_LOCATION_DX/DY (right / down positive). All four unset or 0 = this block does nothing at all.
-    // Nothing is anchored to a draw index or to an area: each card is recognised by what it is, in every area the same way, and only the
-    // draws of its own run move (a draw that is not provably part of the card ends the run, and a card is one run per frame):
-    //  - date card: starts at its fill quad (shader 6b3a35b4, 4 vertices, no depth test, 736 x 512 or 750 x 525 units at 0,0) and takes the draws that
-    //    follow while their boxes lie inside the card's area (x -48..784, y -48..560);
-    //  - objective card: starts at the first depth-tested draw (6b3a35b4 / b507e7ed) lying in the top right (x 1100..1990, y -48..420)
-    //    and takes the draws that follow while they lie there too.
-    // NX_UW_HUD_LOG=1 lists the first draws of each run ("hud date" / "hud obj").
+    // in the units of NX_UW_HUD_LOCATION_DX/DY (right / down positive). All four unset or 0: this block does nothing.
+    // Each card is a run of consecutive draws of the shaders 6b3a35b4 (shapes, fills) and b507e7ed (sprites) in the final UI image. A run starts
+    // at a signature draw and holds the draws after it for as long as their boxes (guest units, from the vertices) lie inside the card's area;
+    // the first draw that does not ends it. A draw is in at most one run (the date card has no depth test, the objective card has), a card is one
+    // run per frame, and anything else (menus, dialogs, other HUD) is never read for a run start or shifted. Nothing depends on a draw index or an area.
+    //  - date card: starts at its fill quad (4 vertices, no depth test, at 0,0, 736 x 512 in the safe room, 750 x 525 elsewhere); area x -48..784, y -48..560.
+    //  - objective card: starts at its backdrop quad (4 vertices, depth test, 960,0 - 1920,648); area x 1100..1990, y -48..560, plus the backdrop quad.
+    // NX_UW_HUD_LOG=1 logs the offsets once and every draw of both runs in 2 frames out of 120.
     {
         static const float s_dt_dx = std::getenv("NX_UW_HUD_DATE_DX") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DX"))) : 0.0f;
         static const float s_dt_dy = std::getenv("NX_UW_HUD_DATE_DY") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DY"))) : 0.0f;
@@ -1932,11 +1932,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool hc_depth = g_state.depth.depth_test != 0;
                 const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
+                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1;  // only a run start or a running run needs the box
                 static thread_local bool hc_cfg = false;
                 if (s_hc_log && !hc_cfg) hc_cfg = true, log("hud cards: date %g %g objective %g %g", double(s_dt_dx), double(s_dt_dy), double(s_ob_dx), double(s_ob_dy));
                 float b[4] = {0, 0, 0, 0};
                 bool ok = false;
-                if (hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                if (hc_scan && hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
                     const VertexAttrib& va = g_state.attribs[0];
                     const VkFormat vf = vk_vertex_format(va.format);
                     if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
@@ -1964,14 +1965,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 const bool in_date = ok && !hc_depth && b[0] >= -48.0f && b[2] <= 784.0f && b[1] >= -48.0f && b[3] <= 560.0f;
-                // the objective's backdrop quad (960,0 - 1920,648) belongs to the card; everything else of it lies in x 1100..1990, y up to 560
+                // the objective's backdrop quad (960,0 - 1920,648) is part of the card; everything else of it lies in x 1100..1990, y up to 560
                 const bool hc_backdrop = ok && hc_depth && hc_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs(b[0] - 960.0f) < 8.0f &&
                                          std::fabs(b[1]) < 8.0f && std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
                 const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 560.0f);
-                if (hc_smp && hc_date == 0 && ok && hc_count == 4 && b[0] < 16.0f && b[1] < 16.0f && b[2] - b[0] > 300.0f && b[2] - b[0] < 1000.0f) {
-                    hc_logged++;
-                    log("hud date cand f%llu dt%d vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, hc_depth ? 1 : 0, vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
-                }
                 if (hc_date_on) {
                     if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
                         std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && b[2] - b[0] > 700.0f && b[2] - b[0] < 800.0f &&
@@ -1985,10 +1982,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                 log("hud date f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
                                     vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                             }
-                        } else {
-                            hc_date = 2;
-                            if (hc_smp) hc_logged++, log("hud date END f%llu n %llu vs %.8s dt%d ok%d box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count, vs->hash.c_str(), hc_depth ? 1 : 0, ok ? 1 : 0, double(b[0]), double(b[1]), double(b[2]), double(b[3]));
-                        }
+                        } else hc_date = 2;
                     }
                 }
                 if (hc_obj_on) {
@@ -2001,10 +1995,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                 log("hud obj f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
                                     vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                             }
-                        } else {
-                            hc_obj = 2;
-                            if (hc_smp) hc_logged++, log("hud obj END f%llu n %llu vs %.8s dt%d ok%d box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count, vs->hash.c_str(), hc_depth ? 1 : 0, ok ? 1 : 0, double(b[0]), double(b[1]), double(b[2]), double(b[3]));
-                        }
+                        } else hc_obj = 2;
                     }
                 }
             }
