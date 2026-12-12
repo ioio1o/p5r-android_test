@@ -1992,7 +1992,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 if (hc_obj_on) {
-                    if (hc_obj == 0 && in_obj) hc_obj = 1;
+                    if (hc_obj == 0 && hc_backdrop) hc_obj = 1;  // only its own backdrop quad starts the run
                     if (hc_obj == 1) {
                         if (in_obj) {
                             vp.x += s_ob_dx, vp.y += s_ob_dy;
