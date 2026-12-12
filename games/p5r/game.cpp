@@ -514,8 +514,9 @@ struct MeshBoundsSlot {
 // to see what the boot and the title wait on. 600 lines at most. Independent of the frame interval hook.
 uint64_t g_task_create = 0;
 void task_create_hook(CPU& c) {
-    static std::atomic<int> n{0};
-    if (n.load() < 600) {
+    static std::atomic<int> n{0}, after{0};
+    static const bool trace = std::getenv("NX_P5R_TRACE_BOOT") && std::getenv("NX_P5R_TRACE_BOOT")[0] == '1';
+    {
         std::string name;
         if (const uint64_t p = c.x[1])
             for (int k = 0; k < 40; k++) {
@@ -523,8 +524,17 @@ void task_create_hook(CPU& c) {
                 if (!ch) break;
                 name += (ch >= 32 && ch < 127) ? ch : '?';
             }
-        log("p5r: task created #%d %s proc=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
-            (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
+        if (name == "battle" || name == "fld_battle") {
+            if (!nx::nvn::g_uw_battle.exchange(1)) log("p5r: battle on at present=%llu", (unsigned long long)g_frame.load());
+        } else if (name == "fld_main") {
+            if (nx::nvn::g_uw_battle.exchange(0)) log("p5r: battle off at present=%llu", (unsigned long long)g_frame.load());
+        } else if (nx::nvn::g_uw_battle.load() && after.load() < 300) {
+            // what the game creates while the flag is on: shows what marks the end of a battle
+            log("p5r: task during battle #%d %s present=%llu", after.fetch_add(1), name.c_str(), (unsigned long long)g_frame.load());
+        }
+        if (trace && n.load() < 600)
+            log("p5r: task created #%d %s proc=main+%llx present=%llu t=%.2f s", n.fetch_add(1), name.c_str(),
+                (unsigned long long)(c.x[6] - g_main_base), (unsigned long long)g_frame.load(), double(plat::monotonic_ns()) / 1e9);
     }
     call(c, g_task_create);
 }
@@ -955,6 +965,8 @@ void game::after_init() {
         g_main_base = m->base;
         if (!(g_title_wait_fn = hook_function(m->base + 0xccbbc0, pool_assist_hook))) log("p5r: the title wait hook could not be installed");
         else log("p5r: title wait hook installed");
+        if (!g_task_create && !(g_task_create = hook_function(m->base + 0xfb8c70, task_create_hook)))
+            log("p5r: the task hook could not be installed, the wheel fix stays off");
         const char* dc = std::getenv("NX_P5R_DIST_CULL");
         if ((std::getenv("NX_P5R_CULL_CHECK") || (dc && dc[0] == '1')) &&
             !(g_cull_job = hook_function(m->base + 0xab0f50, cull_job_hook)))
