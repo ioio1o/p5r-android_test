@@ -1902,35 +1902,36 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             }
         }
     }
-    // Date card (calendar, weather: top left) and objective card (top right). Each moves on its own:
-    //   NX_UW_HUD_DATE_DX / NX_UW_HUD_DATE_DY            the date card
-    //   NX_UW_HUD_OBJECTIVE_DX / NX_UW_HUD_OBJECTIVE_DY  the objective card
-    // in the units of NX_UW_HUD_LOCATION_DX/DY (right / down positive), and their size:
-    //   NX_UW_HUD_DATE_SCALE / NX_UW_HUD_OBJECTIVE_SCALE  1 = normal, 0.25 .. 3. The date card scales about its top left corner, the objective card
-    //                                                     about the top right corner of the 16:9 block, so it stays where it is; the offsets then move it.
-    // All offsets unset or 0 and both scales unset or 1: this block does nothing.
+    // Date card (calendar, weather: top left) and objective card (top right). Each moves and scales on its own:
+    //   NX_UW_HUD_DATE_DX / NX_UW_HUD_DATE_DY / NX_UW_HUD_DATE_SCALE              the date card
+    //   NX_UW_HUD_OBJECTIVE_DX / NX_UW_HUD_OBJECTIVE_DY / NX_UW_HUD_OBJECTIVE_SCALE  the objective card
+    // The offsets are in the units of NX_UW_HUD_LOCATION_DX/DY (right / down positive, -4000..4000). The scale is 1 = normal, 0.25 .. 3: the date card
+    // scales about its top left corner, the objective card about the top right corner of the 16:9 block, so a card stays where it is; the offsets
+    // then move it. All offsets unset or 0 and both scales unset or 1: this block does nothing.
     // Each card is a run of consecutive draws of the shaders 6b3a35b4 (shapes, fills) and b507e7ed (sprites) in the final UI image. A run starts
-    // at a signature draw and holds the draws after it for as long as their boxes (guest units, from the vertices) lie inside the card's area;
-    // the first draw that does not ends it. A draw is in at most one run (the date card has no depth test, the objective card has), a card is one
-    // run per frame, and anything else (menus, dialogs, other HUD) is never read for a run start or shifted. Nothing depends on a draw index or an area.
-    //  - date card: starts at its fill quad (4 vertices, no depth test, at 0,0, 736 x 512 in the safe room, 750 x 525 elsewhere); area x -48..784, y -48..560.
-    //  - objective card: starts at its backdrop quad (4 vertices, depth test, 960,0 - 1920,648); area x 1100..2100, y -100..560 (the intro animation overshoots the right edge by a few units), plus the backdrop quad.
-    // NX_UW_HUD_LOG=1 logs the offsets once and every draw of both runs in 2 frames out of 120.
+    // at a signature draw and holds the draws after it for as long as their boxes (guest units, from the vertices) lie inside the card's area; the
+    // first draw that does not ends it. A draw is in at most one run (the date card has no depth test, the objective card has), a card is one run
+    // per frame, and anything else (menus, dialogs, popups, other HUD) is never read for a run start nor shifted. No draw index or area is used.
+    //  - date card: starts at its fill quad (4 vertices, no depth test, at 0,0, 736 x 512 in the safe room, 750 x 525 elsewhere); area x -48..784,
+    //    y -48..560. Its intro animation stays inside this area.
+    //  - objective card: starts at its backdrop quad (4 vertices, depth test, 960,0 - 1920,648); area x 1100..2100, y -100..560, plus the backdrop
+    //    quad (the intro animation overshoots the right edge by a few units; the popup that can follow the card lies below y 560 and stays out).
+    // NX_UW_HUD_LOG=1 logs the settings once and every draw of both runs in 2 frames out of 120.
     {
-        static const float s_dt_dx = std::getenv("NX_UW_HUD_DATE_DX") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DX"))) : 0.0f;
-        static const float s_dt_dy = std::getenv("NX_UW_HUD_DATE_DY") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DY"))) : 0.0f;
-        static const float s_ob_dx = std::getenv("NX_UW_HUD_OBJECTIVE_DX") ? float(std::atof(std::getenv("NX_UW_HUD_OBJECTIVE_DX"))) : 0.0f;
-        static const float s_ob_dy = std::getenv("NX_UW_HUD_OBJECTIVE_DY") ? float(std::atof(std::getenv("NX_UW_HUD_OBJECTIVE_DY"))) : 0.0f;
+        static const auto hc_offset = [](const char* name) {
+            const char* v = std::getenv(name);
+            const float f = v ? float(std::atof(v)) : 0.0f;
+            return std::isfinite(f) ? std::min(std::max(f, -4000.0f), 4000.0f) : 0.0f;
+        };
         static const auto hc_scale = [](const char* name) {
             const char* v = std::getenv(name);
             const float f = v ? float(std::atof(v)) : 1.0f;
-            return f > 0.0f ? std::min(std::max(f, 0.25f), 3.0f) : 1.0f;
+            return f > 0.0f ? std::min(std::max(f, 0.25f), 3.0f) : 1.0f;  // not a number, 0 or negative: normal
         };
-        static const float s_dt_sc = hc_scale("NX_UW_HUD_DATE_SCALE");
-        static const float s_ob_sc = hc_scale("NX_UW_HUD_OBJECTIVE_SCALE");
+        static const float s_dt_dx = hc_offset("NX_UW_HUD_DATE_DX"), s_dt_dy = hc_offset("NX_UW_HUD_DATE_DY"), s_dt_sc = hc_scale("NX_UW_HUD_DATE_SCALE");
+        static const float s_ob_dx = hc_offset("NX_UW_HUD_OBJECTIVE_DX"), s_ob_dy = hc_offset("NX_UW_HUD_OBJECTIVE_DY"),
+                           s_ob_sc = hc_scale("NX_UW_HUD_OBJECTIVE_SCALE");
         static const bool s_hc_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
-        static const bool s_hc_orph = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '2';
-        static const bool s_hc_trace = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '3';
         const bool hc_date_on = s_dt_dx != 0.0f || s_dt_dy != 0.0f || s_dt_sc != 1.0f, hc_obj_on = s_ob_dx != 0.0f || s_ob_dy != 0.0f || s_ob_sc != 1.0f;
         if (g_uw_wide && (hc_date_on || hc_obj_on) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
@@ -1939,45 +1940,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 // state of the two runs in this frame: 0 = not started, 1 = running, 2 = over
                 static thread_local uint64_t hc_frame = ~0ull;
                 static thread_local int hc_date = 0, hc_obj = 0, hc_logged = 0;
+                static thread_local bool hc_cfg = false;
                 const uint64_t hc_now = g_frame.load();
-                static thread_local std::vector<std::string> hc_buf;  // the card-shader draws of the frame being drawn (NX_UW_HUD_LOG=3)
-                static thread_local int hc_bd = -1, hc_absent = 0, hc_win = 0, hc_wins = 0, hc_dtidx = -1, hc_dabs = 0, hc_dwin = 0, hc_dwins = 0;
-                if (hc_frame != hc_now) {
-                    if (s_hc_trace && hc_frame != ~0ull) {
-                        if (hc_bd < 0) hc_absent++;
-                        else {
-                            if (hc_win == 0 && hc_absent >= 20 && hc_wins < 4) hc_win = 6, hc_wins++;
-                            if (hc_win > 0) {
-                                hc_win--;
-                                const int from = std::max(0, hc_bd - 70);
-                                for (int k = from; k < int(hc_buf.size()) && k < from + 280; k++)
-                                    log("hud frm f%llu #%d %s", (unsigned long long)hc_frame, k, hc_buf[size_t(k)].c_str());
-                            }
-                            hc_absent = 0;
-                        }
-                    }
-                    if (s_hc_trace && hc_frame != ~0ull) {
-                        if (hc_dtidx < 0) hc_dabs++;
-                        else {
-                            if (hc_dwin == 0 && hc_dabs >= 20 && hc_dwins < 4) hc_dwin = 6, hc_dwins++;
-                            if (hc_dwin > 0) {
-                                hc_dwin--;
-                                const int from = std::max(0, hc_dtidx - 10);
-                                for (int k = from; k < int(hc_buf.size()) && k < from + 160; k++)
-                                    log("hud dfrm f%llu #%d %s", (unsigned long long)hc_frame, k, hc_buf[size_t(k)].c_str());
-                            }
-                            hc_dabs = 0;
-                        }
-                    }
-                    hc_buf.clear(), hc_bd = -1, hc_dtidx = -1;
-                    hc_frame = hc_now, hc_date = 0, hc_obj = 0;
-                }
+                if (hc_frame != hc_now) hc_frame = hc_now, hc_date = 0, hc_obj = 0;
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool hc_depth = g_state.depth.depth_test != 0;
                 const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
-                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1 || s_hc_orph || s_hc_trace;  // only a run start or a running run needs the box
-                static thread_local bool hc_cfg = false;
-                if ((s_hc_log || s_hc_orph || s_hc_trace) && !hc_cfg)
+                if (s_hc_log && !hc_cfg)
                     hc_cfg = true, log("hud cards: date %g %g x%g objective %g %g x%g", double(s_dt_dx), double(s_dt_dy), double(s_dt_sc), double(s_ob_dx),
                                        double(s_ob_dy), double(s_ob_sc));
                 // scale the viewport about a point of it (fx = its x as a fraction of the viewport width, y = the top), then move it: the squeeze
@@ -1987,9 +1956,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     vp.x = px + (vp.x - px) * k + dx, vp.y = py + (vp.y - py) * k + dy;
                     vp.width *= k, vp.height *= k;
                 };
+                // the box of the draw, only where it can matter: a 4-vertex draw may start a run, a running run needs it for every draw
                 float b[4] = {0, 0, 0, 0};
                 bool ok = false;
-                if (hc_scan && hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                if ((hc_count == 4 || hc_date == 1 || hc_obj == 1) && hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
                     const VertexAttrib& va = g_state.attribs[0];
                     const VkFormat vf = vk_vertex_format(va.format);
                     if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
@@ -2016,32 +1986,21 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         }
                     }
                 }
+                const bool hc_6b = vs->hash.compare(0, 8, "6b3a35b4") == 0;
                 const bool in_date = ok && !hc_depth && b[0] >= -48.0f && b[2] <= 784.0f && b[1] >= -48.0f && b[3] <= 560.0f;
-                // the objective's backdrop quad (960,0 - 1920,648) is part of the card; everything else of it lies in the top right area, depth-tested
-                const bool hc_backdrop = ok && hc_depth && hc_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs(b[0] - 960.0f) < 8.0f &&
-                                         std::fabs(b[1]) < 8.0f && std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
-                if (s_hc_trace && hc_buf.size() < 900) {
-                    char ln[160];
-                    std::snprintf(ln, sizeof ln, "dt%d n %llu vs %.8s box %.0f %.0f %.0f %.0f%s", hc_depth ? 1 : 0, (unsigned long long)hc_count, vs->hash.c_str(),
-                                  double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)");
-                    hc_buf.emplace_back(ln);
-                    if (hc_bd < 0 && hc_backdrop) hc_bd = int(hc_buf.size()) - 1;
-                    if (hc_dtidx < 0 && in_date && hc_count >= 300 && vs->hash.compare(0, 8, "6b3a35b4") == 0) hc_dtidx = int(hc_buf.size()) - 1;
-                }
+                const bool hc_backdrop = ok && hc_depth && hc_count == 4 && hc_6b && std::fabs(b[0] - 960.0f) < 8.0f && std::fabs(b[1]) < 8.0f &&
+                                         std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
                 const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 2100.0f && b[1] >= -100.0f && b[3] <= 560.0f);
                 if (hc_date_on) {
-                    if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
-                        std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && b[2] - b[0] > 700.0f && b[2] - b[0] < 800.0f &&
-                        b[3] - b[1] > 480.0f && b[3] - b[1] < 560.0f)
+                    if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && hc_6b && std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f &&
+                        b[2] - b[0] > 700.0f && b[2] - b[0] < 800.0f && b[3] - b[1] > 480.0f && b[3] - b[1] < 560.0f)
                         hc_date = 1;
                     if (hc_date == 1) {
                         if (in_date) {
                             hc_place(s_dt_dx, s_dt_dy, s_dt_sc, 0.1f);
-                            if (hc_smp) {
-                                hc_logged++;
-                                log("hud date f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
-                                    vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
-                            }
+                            if (hc_smp)
+                                hc_logged++, log("hud date f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
+                                                 vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                         } else hc_date = 2;
                     }
                 }
@@ -2050,27 +2009,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     if (hc_obj == 1) {
                         if (in_obj) {
                             hc_place(s_ob_dx, s_ob_dy, s_ob_sc, 0.9f);
-                            if (hc_smp) {
-                                hc_logged++;
-                                log("hud obj f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
-                                    vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
-                            }
+                            if (hc_smp)
+                                hc_logged++, log("hud obj f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
+                                                 vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                         } else hc_obj = 2;
-                    }
-                }
-                if (s_hc_orph && ok && ((hc_date_on && in_date && hc_date != 1) || (hc_obj_on && in_obj && hc_obj != 1))) {
-                    static thread_local uint64_t hc_seen[600];
-                    static thread_local int hc_nseen = 0;
-                    uint64_t key = in_date && hc_date != 1 ? 1469598103934665603ull : 99194853094755497ull;
-                    const int32_t kv[7] = {int32_t(hc_count), int32_t(b[0]), int32_t(b[1]), int32_t(b[2]), int32_t(b[3]), hc_depth ? 1 : 0, vs->hash[0] == '6' ? 6 : 5};
-                    for (int32_t v : kv) key = (key ^ uint64_t(uint32_t(v))) * 1099511628211ull;
-                    bool known = false;
-                    for (int k = 0; k < hc_nseen && !known; k++) known = hc_seen[k] == key;
-                    if (!known && hc_nseen < 600) {
-                        hc_seen[hc_nseen++] = key;
-                        log("hud orphan %s f%llu run%d dt%d n %llu vs %.8s box %.0f %.0f %.0f %.0f", in_date && hc_date != 1 ? "date" : "obj", (unsigned long long)hc_now,
-                            in_date && hc_date != 1 ? hc_date : hc_obj, hc_depth ? 1 : 0, (unsigned long long)hc_count, vs->hash.c_str(), double(b[0]),
-                            double(b[1]), double(b[2]), double(b[3]));
                     }
                 }
             }
