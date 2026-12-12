@@ -87,11 +87,33 @@ public class Launcher extends Activity {
     final Map<String, String> config = new LinkedHashMap<>();
     TextView status;
     Button play;
+    LinearLayout[] groups = new LinearLayout[3];  // launcher02: System, Graphics, Controls
+    Button[] tabs = new Button[3];
     static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_DRIVER = 8;
 
     String t(String spanish, String english) { return Lang.t(spanish, english); }
 
     String label(Option o) { return t(o.labelsEs[o.pick], o.labelsEn[o.pick]); }
+
+    static int groupOf(String key) {
+        switch (key) {
+            case "language": case "NX_FPS_CAP": case "NX_SHOW_FPS": case "NX_NO_CROWD":
+                return 0;
+            case "NX_ULTRAWIDE": case "RESOLUTION": case "NX_FSR": case "NX_HUD_1080": case "GRAPHICS":
+            case "NX_SHADOWS": case "NX_MALI_LOW_SHADOWS": case "NX_DISABLE_BLOOM":
+                return 1;
+            default:
+                return 2;
+        }
+    }
+
+    void showTab(int tab) {
+        for (int k = 0; k < 3; k++) {
+            groups[k].setVisibility(k == tab ? View.VISIBLE : View.GONE);
+            tabs[k].setBackgroundColor(k == tab ? Color.rgb(230, 0, 18) : Color.rgb(60, 20, 24));
+        }
+        getSharedPreferences("launcher", MODE_PRIVATE).edit().putInt("tab", tab).apply();
+    }
 
     Option findOption(String key) {
         for (Option o : options) {
@@ -319,13 +341,11 @@ public class Launcher extends Activity {
         options.add(new Option("NX_TOUCH_OPACITY", "Opacidad de los botones", "Button opacity",
                 new String[] {"50", "85", "100"}, new String[] {"Baja", "Normal", "Alta"},
                 new String[] {"Low", "Normal", "High"}, 1));
+        options.add(new Option("NX_VIBRATION", "Vibración", "Vibration", new String[] {"100", "0"},
+                new String[] {"Activada", "Desactivada"}, new String[] {"On", "Off"}, 0));
         options.add(new Option("NX_NO_CROWD", "Gente / Multitudes de NPCs", "Crowd NPCs",
                 new String[] {"0", "1"},
                 new String[] {"Activada (normal)", "Desactivada (más FPS)"},
-                new String[] {"Enabled (normal)", "Disabled (more FPS)"}, 0));
-        options.add(new Option("NX_DISABLE_BLOOM", "Post-procesado (bloom/brillo)", "Post-processing (bloom)",
-                new String[] {"0", "1"},
-                new String[] {"Activado (normal)", "Desactivado (más FPS)"},
                 new String[] {"Enabled (normal)", "Disabled (more FPS)"}, 0));
         options.add(new Option("NX_GAMEPAD_LAYOUT", "Botones del mando físico", "Physical gamepad buttons",
                 new String[] {"0", "1"},
@@ -386,6 +406,31 @@ public class Launcher extends Activity {
         header.addView(play, new LinearLayout.LayoutParams(dp(180), dp(52)));
         root.addView(header);
 
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(0, 0, 0, dp(8));
+        String[] tabNames = {t("Sistema", "System"), t("Gráficos", "Graphics"), t("Controles", "Controls")};
+        for (int k = 0; k < 3; k++) {
+            final int tab = k;
+            tabs[k] = new Button(this);
+            tabs[k].setAllCaps(false);
+            tabs[k].setTextColor(Color.WHITE);
+            tabs[k].setText(tabNames[k]);
+            tabs[k].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showTab(tab);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (k < 2) lp.rightMargin = dp(6);
+            tabRow.addView(tabs[k], lp);
+            groups[k] = new LinearLayout(this);
+            groups[k].setOrientation(LinearLayout.VERTICAL);
+        }
+        root.addView(tabRow);
+        for (int k = 0; k < 3; k++) root.addView(groups[k]);
+
         for (final Option o : options) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -410,7 +455,7 @@ public class Launcher extends Activity {
                 }
             });
             value.setTag(o);
-            root.addView(row);
+            groups[groupOf(o.key)].addView(row);
         }
 
         LinearLayout edit = new LinearLayout(this);
@@ -438,7 +483,7 @@ public class Launcher extends Activity {
                 startActivity(new Intent(Launcher.this, ControlsEditor.class));
             }
         });
-        root.addView(edit);
+        groups[2].addView(edit);
 
         // Saves: in from a ZIP or a folder (a Switch backup or another player's), out to a ZIP in Download.
         LinearLayout saves = new LinearLayout(this);
@@ -480,7 +525,7 @@ public class Launcher extends Activity {
                 exportSaves();
             }
         });
-        root.addView(saves);
+        groups[0].addView(saves);
 
         // Custom GPU driver (e.g. Mesa Turnip for Adreno): imported into the app's private files, opened by the runtime
         LinearLayout drvRow = new LinearLayout(this);
@@ -513,7 +558,7 @@ public class Launcher extends Activity {
                 removeDriver();
             }
         });
-        root.addView(drvRow);
+        groups[0].addView(drvRow);
         showDriver();
 
         play.setOnClickListener(new View.OnClickListener() {
@@ -551,6 +596,7 @@ public class Launcher extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+        showTab(getSharedPreferences("launcher", MODE_PRIVATE).getInt("tab", 1));
     }
 
     void refresh() {
@@ -568,6 +614,7 @@ public class Launcher extends Activity {
                 }
             }
             if ("NX_ULTRAWIDE".equals(o.key) && v != null && !v.isEmpty() && !v.equals("0")) v = "1";
+            if ("NX_VIBRATION".equals(o.key) && v != null && !v.isEmpty() && !v.equals("0")) v = "100";
             for (int k = 0; v != null && k < o.values.length; k++)
                 if (o.values[k].equals(v)) o.pick = k;
         }
@@ -768,11 +815,14 @@ public class Launcher extends Activity {
         dataDir().mkdirs();
         if (!dataDir().isDirectory()) return;
         load();
+        final String oldVib = config.get("NX_VIBRATION");  // launcher02: keep a custom strength (1..100) when it stays on
         final String oldUw = config.get("NX_ULTRAWIDE");  // launcher01: keep a custom WxH / W:H when it stays on
         for (Option o : options) config.put(o.key, o.values[o.pick]);
         final boolean uw = "1".equals(config.get("NX_ULTRAWIDE"));
         if (uw && oldUw != null && !oldUw.isEmpty() && !oldUw.equals("0")) config.put("NX_ULTRAWIDE", oldUw);
         config.put("NX_P5R_ASPECT_20_9", uw ? "1" : "0");
+        if ("100".equals(config.get("NX_VIBRATION")) && oldVib != null && oldVib.matches("[1-9][0-9]?|100"))
+            config.put("NX_VIBRATION", oldVib);
         final String res = config.get("RESOLUTION");
         if ("360p".equals(res)) {
             config.put("NX_HANDHELD", "1");
