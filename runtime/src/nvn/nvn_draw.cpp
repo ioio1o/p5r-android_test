@@ -2080,11 +2080,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         }
                     }
                 }
-                char u2_buf[240];
-                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f box %d %d %d %d%s ux %.2f sw%d fq%d bl%d %u%u%u%u m%x", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
+                char u2_buf[260];
+                const bool u2_wfa = true; (void)u2_wfa;
+                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f box %d %d %d %d%s ux %.2f sw%d fq%d bl%d %u%u%u%u m%x wf%llu sn%d dg%d", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
                               vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height,
                               u2_bx[0], u2_bx[1], u2_bx[2], u2_bx[3], u2_ok ? "" : " (unread)", double(s_u2_ux), s_u2_sw ? 1 : 0, s_u2_fq ? 1 : 0, g_state.color.blend_enable[0] ? 1 : 0, unsigned(g_state.blend[0].src_rgb), unsigned(g_state.blend[0].dst_rgb),
-                              unsigned(g_state.blend[0].src_a), unsigned(g_state.blend[0].dst_a), unsigned(g_state.mask.mask[0]));
+                              unsigned(g_state.blend[0].src_a), unsigned(g_state.blend[0].dst_a), unsigned(g_state.mask.mask[0]),
+                              (unsigned long long)std::min<uint64_t>(99, s_uw_wheel_frame.load() == ~0ull ? 99 : u2_now - s_uw_wheel_frame.load()),
+                              uw_wheel_seen_frame == u2_now ? 1 : 0, uw_dlg_frame == u2_now ? 1 : 0);
                 for (const char* q = u2_buf; *q; q++) u2_sig = (u2_sig ^ uint8_t(*q)) * 1099511628211ull;
                 {
                     static thread_local std::vector<uint64_t> u3_prev(700, 0);
