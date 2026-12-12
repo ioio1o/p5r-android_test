@@ -1931,6 +1931,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (hc_frame != hc_now) hc_frame = hc_now, hc_date = 0, hc_obj = 0;
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool hc_depth = g_state.depth.depth_test != 0;
+                const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
+                static thread_local bool hc_cfg = false;
+                if (s_hc_log && !hc_cfg) hc_cfg = true, log("hud cards: date %g %g objective %g %g", double(s_dt_dx), double(s_dt_dy), double(s_ob_dx), double(s_ob_dy));
                 float b[4] = {0, 0, 0, 0};
                 bool ok = false;
                 if (hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
@@ -1962,6 +1965,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 }
                 const bool in_date = ok && !hc_depth && b[0] >= -48.0f && b[2] <= 784.0f && b[1] >= -48.0f && b[3] <= 560.0f;
                 const bool in_obj = ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 420.0f;
+                if (hc_smp && hc_date == 0 && ok && hc_count == 4 && b[0] < 16.0f && b[1] < 16.0f && b[2] - b[0] > 300.0f && b[2] - b[0] < 1000.0f) {
+                    hc_logged++;
+                    log("hud date cand f%llu dt%d vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, hc_depth ? 1 : 0, vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
+                }
                 if (hc_date_on) {
                     if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
                         std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && std::fabs((b[2] - b[0]) - 736.0f) < 4.0f &&
@@ -1970,12 +1977,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     if (hc_date == 1) {
                         if (in_date) {
                             vp.x += s_dt_dx, vp.y += s_dt_dy;
-                            if (s_hc_log && hc_logged < 150) {
+                            if (hc_smp) {
                                 hc_logged++;
                                 log("hud date f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
                                     vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                             }
-                        } else hc_date = 2;
+                        } else {
+                            hc_date = 2;
+                            if (hc_smp) hc_logged++, log("hud date END f%llu n %llu vs %.8s dt%d ok%d box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count, vs->hash.c_str(), hc_depth ? 1 : 0, ok ? 1 : 0, double(b[0]), double(b[1]), double(b[2]), double(b[3]));
+                        }
                     }
                 }
                 if (hc_obj_on) {
@@ -1983,12 +1993,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     if (hc_obj == 1) {
                         if (in_obj) {
                             vp.x += s_ob_dx, vp.y += s_ob_dy;
-                            if (s_hc_log && hc_logged < 150) {
+                            if (hc_smp) {
                                 hc_logged++;
                                 log("hud obj f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
                                     vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                             }
-                        } else hc_obj = 2;
+                        } else {
+                            hc_obj = 2;
+                            if (hc_smp) hc_logged++, log("hud obj END f%llu n %llu vs %.8s dt%d ok%d box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count, vs->hash.c_str(), hc_depth ? 1 : 0, ok ? 1 : 0, double(b[0]), double(b[1]), double(b[2]), double(b[3]));
+                        }
                     }
                 }
             }
