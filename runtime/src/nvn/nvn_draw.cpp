@@ -1930,6 +1930,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         static const float s_ob_sc = hc_scale("NX_UW_HUD_OBJECTIVE_SCALE");
         static const bool s_hc_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
         static const bool s_hc_orph = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '2';
+        static const bool s_hc_trace = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '3';
         const bool hc_date_on = s_dt_dx != 0.0f || s_dt_dy != 0.0f || s_dt_sc != 1.0f, hc_obj_on = s_ob_dx != 0.0f || s_ob_dy != 0.0f || s_ob_sc != 1.0f;
         if (g_uw_wide && (hc_date_on || hc_obj_on) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
@@ -1939,13 +1940,31 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static thread_local uint64_t hc_frame = ~0ull;
                 static thread_local int hc_date = 0, hc_obj = 0, hc_logged = 0;
                 const uint64_t hc_now = g_frame.load();
-                if (hc_frame != hc_now) hc_frame = hc_now, hc_date = 0, hc_obj = 0;
+                static thread_local std::vector<std::string> hc_buf;  // the card-shader draws of the frame being drawn (NX_UW_HUD_LOG=3)
+                static thread_local int hc_bd = -1, hc_absent = 0, hc_win = 0, hc_wins = 0;
+                if (hc_frame != hc_now) {
+                    if (s_hc_trace && hc_frame != ~0ull) {
+                        if (hc_bd < 0) hc_absent++;
+                        else {
+                            if (hc_win == 0 && hc_absent >= 20 && hc_wins < 4) hc_win = 6, hc_wins++;
+                            if (hc_win > 0) {
+                                hc_win--;
+                                const int from = std::max(0, hc_bd - 70);
+                                for (int k = from; k < int(hc_buf.size()) && k < from + 280; k++)
+                                    log("hud frm f%llu #%d %s", (unsigned long long)hc_frame, k, hc_buf[size_t(k)].c_str());
+                            }
+                            hc_absent = 0;
+                        }
+                    }
+                    hc_buf.clear(), hc_bd = -1;
+                    hc_frame = hc_now, hc_date = 0, hc_obj = 0;
+                }
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool hc_depth = g_state.depth.depth_test != 0;
                 const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
-                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1 || s_hc_orph;  // only a run start or a running run needs the box
+                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1 || s_hc_orph || s_hc_trace;  // only a run start or a running run needs the box
                 static thread_local bool hc_cfg = false;
-                if ((s_hc_log || s_hc_orph) && !hc_cfg)
+                if ((s_hc_log || s_hc_orph || s_hc_trace) && !hc_cfg)
                     hc_cfg = true, log("hud cards: date %g %g x%g objective %g %g x%g", double(s_dt_dx), double(s_dt_dy), double(s_dt_sc), double(s_ob_dx),
                                        double(s_ob_dy), double(s_ob_sc));
                 // scale the viewport about a point of it (fx = its x as a fraction of the viewport width, y = the top), then move it: the squeeze
@@ -1988,6 +2007,13 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 // the objective's backdrop quad (960,0 - 1920,648) is part of the card; everything else of it lies in x 1100..1990, y up to 560
                 const bool hc_backdrop = ok && hc_depth && hc_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs(b[0] - 960.0f) < 8.0f &&
                                          std::fabs(b[1]) < 8.0f && std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
+                if (s_hc_trace && hc_buf.size() < 900) {
+                    char ln[160];
+                    std::snprintf(ln, sizeof ln, "dt%d n %llu vs %.8s box %.0f %.0f %.0f %.0f%s", hc_depth ? 1 : 0, (unsigned long long)hc_count, vs->hash.c_str(),
+                                  double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)");
+                    hc_buf.emplace_back(ln);
+                    if (hc_bd < 0 && hc_backdrop) hc_bd = int(hc_buf.size()) - 1;
+                }
                 const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 560.0f);
                 if (hc_date_on) {
                     if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
