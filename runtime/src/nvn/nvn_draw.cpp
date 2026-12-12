@@ -1914,7 +1914,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // the first draw that does not ends it. A draw is in at most one run (the date card has no depth test, the objective card has), a card is one
     // run per frame, and anything else (menus, dialogs, other HUD) is never read for a run start or shifted. Nothing depends on a draw index or an area.
     //  - date card: starts at its fill quad (4 vertices, no depth test, at 0,0, 736 x 512 in the safe room, 750 x 525 elsewhere); area x -48..784, y -48..560.
-    //  - objective card: starts at its backdrop quad (4 vertices, depth test, 960,0 - 1920,648); area x 1100..1990, y -48..560, plus the backdrop quad.
+    //  - objective card: starts at its backdrop quad (4 vertices, depth test, 960,0 - 1920,648); area x 1100..2100, y -100..560 (the intro animation overshoots the right edge by a few units), plus the backdrop quad.
     // NX_UW_HUD_LOG=1 logs the offsets once and every draw of both runs in 2 frames out of 120.
     {
         static const float s_dt_dx = std::getenv("NX_UW_HUD_DATE_DX") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DX"))) : 0.0f;
@@ -1941,7 +1941,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static thread_local int hc_date = 0, hc_obj = 0, hc_logged = 0;
                 const uint64_t hc_now = g_frame.load();
                 static thread_local std::vector<std::string> hc_buf;  // the card-shader draws of the frame being drawn (NX_UW_HUD_LOG=3)
-                static thread_local int hc_bd = -1, hc_absent = 0, hc_win = 0, hc_wins = 0;
+                static thread_local int hc_bd = -1, hc_absent = 0, hc_win = 0, hc_wins = 0, hc_dtidx = -1, hc_dabs = 0, hc_dwin = 0, hc_dwins = 0;
                 if (hc_frame != hc_now) {
                     if (s_hc_trace && hc_frame != ~0ull) {
                         if (hc_bd < 0) hc_absent++;
@@ -1956,7 +1956,20 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             hc_absent = 0;
                         }
                     }
-                    hc_buf.clear(), hc_bd = -1;
+                    if (s_hc_trace && hc_frame != ~0ull) {
+                        if (hc_dtidx < 0) hc_dabs++;
+                        else {
+                            if (hc_dwin == 0 && hc_dabs >= 20 && hc_dwins < 4) hc_dwin = 6, hc_dwins++;
+                            if (hc_dwin > 0) {
+                                hc_dwin--;
+                                const int from = std::max(0, hc_dtidx - 10);
+                                for (int k = from; k < int(hc_buf.size()) && k < from + 160; k++)
+                                    log("hud dfrm f%llu #%d %s", (unsigned long long)hc_frame, k, hc_buf[size_t(k)].c_str());
+                            }
+                            hc_dabs = 0;
+                        }
+                    }
+                    hc_buf.clear(), hc_bd = -1, hc_dtidx = -1;
                     hc_frame = hc_now, hc_date = 0, hc_obj = 0;
                 }
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
@@ -2004,7 +2017,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 const bool in_date = ok && !hc_depth && b[0] >= -48.0f && b[2] <= 784.0f && b[1] >= -48.0f && b[3] <= 560.0f;
-                // the objective's backdrop quad (960,0 - 1920,648) is part of the card; everything else of it lies in x 1100..1990, y up to 560
+                // the objective's backdrop quad (960,0 - 1920,648) is part of the card; everything else of it lies in the top right area, depth-tested
                 const bool hc_backdrop = ok && hc_depth && hc_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs(b[0] - 960.0f) < 8.0f &&
                                          std::fabs(b[1]) < 8.0f && std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
                 if (s_hc_trace && hc_buf.size() < 900) {
@@ -2013,8 +2026,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                   double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)");
                     hc_buf.emplace_back(ln);
                     if (hc_bd < 0 && hc_backdrop) hc_bd = int(hc_buf.size()) - 1;
+                    if (hc_dtidx < 0 && in_date && hc_count >= 300 && vs->hash.compare(0, 8, "6b3a35b4") == 0) hc_dtidx = int(hc_buf.size()) - 1;
                 }
-                const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 560.0f);
+                const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 2100.0f && b[1] >= -100.0f && b[3] <= 560.0f);
                 if (hc_date_on) {
                     if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
                         std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && b[2] - b[0] > 700.0f && b[2] - b[0] < 800.0f &&
