@@ -1905,7 +1905,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // Date card (calendar, weather: top left) and objective card (top right). Each moves on its own:
     //   NX_UW_HUD_DATE_DX / NX_UW_HUD_DATE_DY            the date card
     //   NX_UW_HUD_OBJECTIVE_DX / NX_UW_HUD_OBJECTIVE_DY  the objective card
-    // in the units of NX_UW_HUD_LOCATION_DX/DY (right / down positive). All four unset or 0: this block does nothing.
+    // in the units of NX_UW_HUD_LOCATION_DX/DY (right / down positive), and their size:
+    //   NX_UW_HUD_DATE_SCALE / NX_UW_HUD_OBJECTIVE_SCALE  1 = normal, 0.25 .. 3. The date card scales about its top left corner, the objective card
+    //                                                     about the top right corner of the 16:9 block, so it stays where it is; the offsets then move it.
+    // All offsets unset or 0 and both scales unset or 1: this block does nothing.
     // Each card is a run of consecutive draws of the shaders 6b3a35b4 (shapes, fills) and b507e7ed (sprites) in the final UI image. A run starts
     // at a signature draw and holds the draws after it for as long as their boxes (guest units, from the vertices) lie inside the card's area;
     // the first draw that does not ends it. A draw is in at most one run (the date card has no depth test, the objective card has), a card is one
@@ -1918,8 +1921,15 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         static const float s_dt_dy = std::getenv("NX_UW_HUD_DATE_DY") ? float(std::atof(std::getenv("NX_UW_HUD_DATE_DY"))) : 0.0f;
         static const float s_ob_dx = std::getenv("NX_UW_HUD_OBJECTIVE_DX") ? float(std::atof(std::getenv("NX_UW_HUD_OBJECTIVE_DX"))) : 0.0f;
         static const float s_ob_dy = std::getenv("NX_UW_HUD_OBJECTIVE_DY") ? float(std::atof(std::getenv("NX_UW_HUD_OBJECTIVE_DY"))) : 0.0f;
+        static const auto hc_scale = [](const char* name) {
+            const char* v = std::getenv(name);
+            const float f = v ? float(std::atof(v)) : 1.0f;
+            return f > 0.0f ? std::min(std::max(f, 0.25f), 3.0f) : 1.0f;
+        };
+        static const float s_dt_sc = hc_scale("NX_UW_HUD_DATE_SCALE");
+        static const float s_ob_sc = hc_scale("NX_UW_HUD_OBJECTIVE_SCALE");
         static const bool s_hc_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
-        const bool hc_date_on = s_dt_dx != 0.0f || s_dt_dy != 0.0f, hc_obj_on = s_ob_dx != 0.0f || s_ob_dy != 0.0f;
+        const bool hc_date_on = s_dt_dx != 0.0f || s_dt_dy != 0.0f || s_dt_sc != 1.0f, hc_obj_on = s_ob_dx != 0.0f || s_ob_dy != 0.0f || s_ob_sc != 1.0f;
         if (g_uw_wide && (hc_date_on || hc_obj_on) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
             const GpuImage* hc_img = image_of(t.colors[0]);
@@ -1934,7 +1944,16 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
                 const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1;  // only a run start or a running run needs the box
                 static thread_local bool hc_cfg = false;
-                if (s_hc_log && !hc_cfg) hc_cfg = true, log("hud cards: date %g %g objective %g %g", double(s_dt_dx), double(s_dt_dy), double(s_ob_dx), double(s_ob_dy));
+                if (s_hc_log && !hc_cfg)
+                    hc_cfg = true, log("hud cards: date %g %g x%g objective %g %g x%g", double(s_dt_dx), double(s_dt_dy), double(s_dt_sc), double(s_ob_dx),
+                                       double(s_ob_dy), double(s_ob_sc));
+                // scale the viewport about a point of it (fx = its x as a fraction of the viewport width, y = the top), then move it: the squeeze
+                // and the flip come later, so this holds for every vertex, and it does not depend on the render resolution
+                const auto hc_place = [&vp](float dx, float dy, float k, float fx) {
+                    const float px = vp.x + vp.width * fx, py = vp.y;
+                    vp.x = px + (vp.x - px) * k + dx, vp.y = py + (vp.y - py) * k + dy;
+                    vp.width *= k, vp.height *= k;
+                };
                 float b[4] = {0, 0, 0, 0};
                 bool ok = false;
                 if (hc_scan && hc_count > 0 && hc_count <= 4096 && !g_state.attribs.empty() && !g_state.streams.empty()) {
@@ -1976,7 +1995,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         hc_date = 1;
                     if (hc_date == 1) {
                         if (in_date) {
-                            vp.x += s_dt_dx, vp.y += s_dt_dy;
+                            hc_place(s_dt_dx, s_dt_dy, s_dt_sc, 0.1f);
                             if (hc_smp) {
                                 hc_logged++;
                                 log("hud date f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
@@ -1989,7 +2008,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     if (hc_obj == 0 && hc_backdrop) hc_obj = 1;  // only its own backdrop quad starts the run
                     if (hc_obj == 1) {
                         if (in_obj) {
-                            vp.x += s_ob_dx, vp.y += s_ob_dy;
+                            hc_place(s_ob_dx, s_ob_dy, s_ob_sc, 0.9f);
                             if (hc_smp) {
                                 hc_logged++;
                                 log("hud obj f%llu n %llu vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, (unsigned long long)hc_count,
