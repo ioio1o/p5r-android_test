@@ -1916,7 +1916,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     static thread_local uint64_t uw_wheel_seen_frame = ~0ull, uw_dlg_frame = ~0ull;
     static thread_local float uw_dlg_dx = 0.0f;
     if (g_uw_wide && vs->hash.compare(0, 8, "6b3a35b4") == 0 && t.color_count && t.colors[0] &&
-        !(std::getenv("NX_UW_WHEEL") && std::getenv("NX_UW_WHEEL")[0] == '0') && (indexed ? c.i[0] : c.i[1]) >= 90) {  // ui19: the white outline is 93 vertices
+        !(std::getenv("NX_UW_WHEEL") && std::getenv("NX_UW_WHEEL")[0] == '0') && g_uw_battle.load() && (indexed ? c.i[0] : c.i[1]) >= 90) {  // ui19: the white outline is 93 vertices
         const GpuImage* dlg_img = image_of(t.colors[0]);
         const uint64_t dlg_now = g_frame.load();
         if (dlg_img && dlg_img->ui_final) {
@@ -1957,7 +1957,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         const GpuImage* ui_img = image_of(t.colors[0]);
         const uint64_t dfr = g_frame.load(), wf = s_uw_wheel_frame.load();
         const uint64_t wcount = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
-        if (s_wheel_on && ui_img && ui_img->ui_final && wf != ~0ull && dfr - wf <= 12 && wcount == 6 &&
+        if (s_wheel_on && g_uw_battle.load() && ui_img && ui_img->ui_final && wf != ~0ull && dfr - wf <= 12 && wcount == 6 &&
             !g_state.attribs.empty() && !g_state.streams.empty() && !g_textures.resolved.empty() && g_textures.resolved[0].texture) {
             const GpuImage* si = image_of(g_textures.resolved[0].texture);
             const bool sq_tex = si && si->width == si->height && (si->width == 768 || (si->width >= 200 && si->width <= 260));
