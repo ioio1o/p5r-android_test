@@ -87,7 +87,7 @@ public class Launcher extends Activity {
     final Map<String, String> config = new LinkedHashMap<>();
     TextView status;
     Button play;
-    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_CPK = 7, PICK_DRIVER = 8;
+    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_DRIVER = 8;
 
     String t(String spanish, String english) { return Lang.t(spanish, english); }
 
@@ -283,10 +283,9 @@ public class Launcher extends Activity {
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"}, 2));
-        options.add(new Option("NX_P5R_ASPECT_20_9", "Relación de aspecto nativa (20:9)",
-                "Native aspect ratio (20:9)", new String[] {"0", "1"},
-                new String[] {"Desactivada", "Activada"},
-                new String[] {"Off", "On"}, 0));
+        options.add(new Option("NX_ULTRAWIDE", "Ultrapanorámico", "Ultrawide", new String[] {"0", "1"},
+                new String[] {"Desactivado (16:9)", "Activado (formato de la pantalla)"},
+                new String[] {"Off (16:9)", "On (screen aspect)"}, 0));
         options.add(new Option("NX_FSR", "Superresolución (FSR 1.0)", "Super resolution (FSR 1.0)",
                 new String[] {"0", "1"},
                 new String[] {"Desactivada", "Activada"},
@@ -387,20 +386,6 @@ public class Launcher extends Activity {
         header.addView(play, new LinearLayout.LayoutParams(dp(180), dp(52)));
         root.addView(header);
 
-        addRow(root, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        pick(PICK_GAME, "*/*", false);
-                    }
-                });
-        addRow(root, t("Claves (prod.keys)", "Keys (prod.keys)"), t("Elegir", "Choose"), new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_KEYS, "*/*", true);
-            }
-        });
-
         for (final Option o : options) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -497,33 +482,6 @@ public class Launcher extends Activity {
         });
         root.addView(saves);
 
-        // Translation CPK import
-        LinearLayout transRow = new LinearLayout(this);
-        transRow.setOrientation(LinearLayout.HORIZONTAL);
-        transRow.setGravity(Gravity.CENTER_VERTICAL);
-        transRow.setPadding(0, dp(4), 0, dp(4));
-        TextView transName = new TextView(this);
-        transName.setText(t("Traducción / Paquete (.cpk)", "Translation / CPK mod"));
-        transName.setTextColor(Color.WHITE);
-        transName.setTextSize(17);
-        transRow.addView(transName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button transButton = new Button(this);
-        transButton.setAllCaps(false);
-        transButton.setMinWidth(dp(180));
-        transButton.setText(t("Importar CPK", "Import CPK"));
-        transRow.addView(transButton);
-        transButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!hasAccess()) {
-                    askAccess();
-                    return;
-                }
-                pick(PICK_CPK, "*/*", false);
-            }
-        });
-        root.addView(transRow);
-
         // Custom GPU driver (e.g. Mesa Turnip for Adreno): imported into the app's private files, opened by the runtime
         LinearLayout drvRow = new LinearLayout(this);
         drvRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -609,6 +567,7 @@ public class Launcher extends Activity {
                     else v = "720p";
                 }
             }
+            if ("NX_ULTRAWIDE".equals(o.key) && v != null && !v.isEmpty() && !v.equals("0")) v = "1";
             for (int k = 0; v != null && k < o.values.length; k++)
                 if (o.values[k].equals(v)) o.pick = k;
         }
@@ -724,10 +683,6 @@ public class Launcher extends Activity {
             importDriver(data.getData());
             return;
         }
-        if (request == PICK_CPK) {
-            importCpk(data.getData());
-            return;
-        }
         try {
             SaveFiles.Result r = request == PICK_ZIP ? SaveFiles.importZip(getContentResolver(), data.getData())
                     : request == PICK_FOLDER ? SaveFiles.importTree(getContentResolver(), data.getData()) : null;
@@ -813,7 +768,11 @@ public class Launcher extends Activity {
         dataDir().mkdirs();
         if (!dataDir().isDirectory()) return;
         load();
+        final String oldUw = config.get("NX_ULTRAWIDE");  // launcher01: keep a custom WxH / W:H when it stays on
         for (Option o : options) config.put(o.key, o.values[o.pick]);
+        final boolean uw = "1".equals(config.get("NX_ULTRAWIDE"));
+        if (uw && oldUw != null && !oldUw.isEmpty() && !oldUw.equals("0")) config.put("NX_ULTRAWIDE", oldUw);
+        config.put("NX_P5R_ASPECT_20_9", uw ? "1" : "0");
         final String res = config.get("RESOLUTION");
         if ("360p".equals(res)) {
             config.put("NX_HANDHELD", "1");
@@ -935,26 +894,6 @@ public class Launcher extends Activity {
                             libName));
         } catch (Exception e) {
             tell(t("No se pudo importar el driver", "Driver import failed"), String.valueOf(e.getMessage()));
-        }
-    }
-
-    void importCpk(Uri uri) {
-        try {
-            File cpkDir = new File(dataDir(), "mods" + File.separator + "translation" + File.separator + "romfs" + File.separator + "CPK");
-            if (!cpkDir.exists()) cpkDir.mkdirs();
-            File dest = new File(cpkDir, "PATCH1.CPK");
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 OutputStream out = new FileOutputStream(dest)) {
-                if (in == null) throw new java.io.IOException("Cannot open selected file");
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
-            Toast.makeText(this, t("Traducción instalada en mods/translation/ (PATCH1.CPK)",
-                    "Translation installed to mods/translation/ (as PATCH1.CPK)"), Toast.LENGTH_LONG).show();
-        } catch (Exception e) {
-            Toast.makeText(this, t("Error al importar CPK: " + e.getMessage(),
-                    "Error importing CPK: " + e.getMessage()), Toast.LENGTH_LONG).show();
         }
     }
 
