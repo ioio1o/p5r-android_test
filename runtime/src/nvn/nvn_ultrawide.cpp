@@ -1,4 +1,5 @@
 #include "nvn_ultrawide.h"
+#include <atomic>
 
 #include <algorithm>
 #include <cmath>
@@ -213,6 +214,7 @@ void uw_cameras(uint64_t present) {
 }
 
 bool g_uw_wide = false;
+std::atomic<int> g_uw_battle{0};
 
 void uw_span(int32_t& x, int32_t& w, uint32_t extent_w) {
     int64_t x0 = std::llround(double(x) * uw_factor());

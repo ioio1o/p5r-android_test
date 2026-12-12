@@ -5,6 +5,7 @@
 // world keeps its height and shows more to the sides (Hor+). Off (the default): none of this runs.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -20,6 +21,8 @@ bool uw_widen_texture(Texture& t);        // a screen-sized render target: width
 bool uw_crop(int32_t crop[4]);            // nvnWindowSetCrop's rect widened when it is the whole 16:9 picture
 // Set by the draw replay before it builds descriptor sets and state: the draw's colour/depth target is a widened one.
 extern bool g_uw_wide;
+// A battle is running (set by the game hook when the battle tasks are created): the wheel and dialog corrections need it.
+extern std::atomic<int> g_uw_battle;
 // A guest viewport/scissor span on a widened target: x and width scaled by k, kept inside `extent_w`.
 void uw_span(int32_t& x, int32_t& w, uint32_t extent_w);
 void uw_cameras(uint64_t present);     // camera aspect patch (called at each present)
