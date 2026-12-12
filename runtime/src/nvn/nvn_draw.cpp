@@ -1929,6 +1929,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         static const float s_dt_sc = hc_scale("NX_UW_HUD_DATE_SCALE");
         static const float s_ob_sc = hc_scale("NX_UW_HUD_OBJECTIVE_SCALE");
         static const bool s_hc_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
+        static const bool s_hc_orph = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '2';
         const bool hc_date_on = s_dt_dx != 0.0f || s_dt_dy != 0.0f || s_dt_sc != 1.0f, hc_obj_on = s_ob_dx != 0.0f || s_ob_dy != 0.0f || s_ob_sc != 1.0f;
         if (g_uw_wide && (hc_date_on || hc_obj_on) && t.color_count && t.colors[0] &&
             (vs->hash.compare(0, 8, "6b3a35b4") == 0 || vs->hash.compare(0, 8, "b507e7ed") == 0)) {
@@ -1942,9 +1943,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const uint64_t hc_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                 const bool hc_depth = g_state.depth.depth_test != 0;
                 const bool hc_smp = s_hc_log && (hc_now % 120) < 2 && hc_logged < 3000;
-                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1;  // only a run start or a running run needs the box
+                const bool hc_scan = hc_count == 4 || hc_date == 1 || hc_obj == 1 || s_hc_orph;  // only a run start or a running run needs the box
                 static thread_local bool hc_cfg = false;
-                if (s_hc_log && !hc_cfg)
+                if ((s_hc_log || s_hc_orph) && !hc_cfg)
                     hc_cfg = true, log("hud cards: date %g %g x%g objective %g %g x%g", double(s_dt_dx), double(s_dt_dy), double(s_dt_sc), double(s_ob_dx),
                                        double(s_ob_dy), double(s_ob_sc));
                 // scale the viewport about a point of it (fx = its x as a fraction of the viewport width, y = the top), then move it: the squeeze
@@ -2015,6 +2016,21 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                     vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                             }
                         } else hc_obj = 2;
+                    }
+                }
+                if (s_hc_orph && ok && ((hc_date_on && in_date && hc_date != 1) || (hc_obj_on && in_obj && hc_obj != 1))) {
+                    static thread_local uint64_t hc_seen[600];
+                    static thread_local int hc_nseen = 0;
+                    uint64_t key = in_date && hc_date != 1 ? 1469598103934665603ull : 99194853094755497ull;
+                    const int32_t kv[7] = {int32_t(hc_count), int32_t(b[0]), int32_t(b[1]), int32_t(b[2]), int32_t(b[3]), hc_depth ? 1 : 0, vs->hash[0] == '6' ? 6 : 5};
+                    for (int32_t v : kv) key = (key ^ uint64_t(uint32_t(v))) * 1099511628211ull;
+                    bool known = false;
+                    for (int k = 0; k < hc_nseen && !known; k++) known = hc_seen[k] == key;
+                    if (!known && hc_nseen < 600) {
+                        hc_seen[hc_nseen++] = key;
+                        log("hud orphan %s f%llu run%d dt%d n %llu vs %.8s box %.0f %.0f %.0f %.0f", in_date && hc_date != 1 ? "date" : "obj", (unsigned long long)hc_now,
+                            in_date && hc_date != 1 ? hc_date : hc_obj, hc_depth ? 1 : 0, (unsigned long long)hc_count, vs->hash.c_str(), double(b[0]),
+                            double(b[1]), double(b[2]), double(b[3]));
                     }
                 }
             }
