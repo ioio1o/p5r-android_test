@@ -1908,7 +1908,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // in the same units as NX_UW_HUD_LOCATION_DX/DY (right / down positive). All four unset or 0 = this block does nothing at all.
     // Nothing is anchored to a draw index or to an area: each card is recognised by what it is, in every area the same way, and only the
     // draws of its own run move (a draw that is not provably part of the card ends the run, and a card is one run per frame):
-    //  - date card: starts at its fill quad (shader 6b3a35b4, 4 vertices, no depth test, 736 x 512 units at 0,0) and takes the draws that
+    //  - date card: starts at its fill quad (shader 6b3a35b4, 4 vertices, no depth test, 736 x 512 or 750 x 525 units at 0,0) and takes the draws that
     //    follow while their boxes lie inside the card's area (x -48..784, y -48..560);
     //  - objective card: starts at the first depth-tested draw (6b3a35b4 / b507e7ed) lying in the top right (x 1100..1990, y -48..420)
     //    and takes the draws that follow while they lie there too.
@@ -1964,15 +1964,18 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 const bool in_date = ok && !hc_depth && b[0] >= -48.0f && b[2] <= 784.0f && b[1] >= -48.0f && b[3] <= 560.0f;
-                const bool in_obj = ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 420.0f;
+                // the objective's backdrop quad (960,0 - 1920,648) belongs to the card; everything else of it lies in x 1100..1990, y up to 560
+                const bool hc_backdrop = ok && hc_depth && hc_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs(b[0] - 960.0f) < 8.0f &&
+                                         std::fabs(b[1]) < 8.0f && std::fabs(b[2] - 1920.0f) < 8.0f && b[3] > 560.0f && b[3] < 700.0f;
+                const bool in_obj = hc_backdrop || (ok && hc_depth && b[0] >= 1100.0f && b[2] <= 1990.0f && b[1] >= -48.0f && b[3] <= 560.0f);
                 if (hc_smp && hc_date == 0 && ok && hc_count == 4 && b[0] < 16.0f && b[1] < 16.0f && b[2] - b[0] > 300.0f && b[2] - b[0] < 1000.0f) {
                     hc_logged++;
                     log("hud date cand f%llu dt%d vs %.8s box %.0f %.0f %.0f %.0f", (unsigned long long)hc_now, hc_depth ? 1 : 0, vs->hash.c_str(), double(b[0]), double(b[1]), double(b[2]), double(b[3]));
                 }
                 if (hc_date_on) {
                     if (hc_date == 0 && ok && hc_count == 4 && !hc_depth && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
-                        std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && std::fabs((b[2] - b[0]) - 736.0f) < 4.0f &&
-                        std::fabs((b[3] - b[1]) - 512.0f) < 4.0f)
+                        std::fabs(b[0]) < 4.0f && std::fabs(b[1]) < 4.0f && b[2] - b[0] > 700.0f && b[2] - b[0] < 800.0f &&
+                        b[3] - b[1] > 480.0f && b[3] - b[1] < 560.0f)
                         hc_date = 1;
                     if (hc_date == 1) {
                         if (in_date) {
