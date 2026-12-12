@@ -973,6 +973,8 @@ void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc, c
     }
 }
 
+static thread_local float s_u2_ux = 0.0f;
+static thread_local bool s_u2_sw = false, s_u2_fq = false;
 bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, const Cmd& c) {
     g_stats.total++;
     if (g_state.rasterizer_discard) return false;  // nothing reaches the targets
@@ -1403,6 +1405,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             // whole target: the captured screen it carries then lands 1:1 and its black layer fills the sides.
             if (uw_widen_mesh) key.uw_x = uw_factor();
         }
+        s_u2_ux = key.uw_x, s_u2_sw = uw_sw, s_u2_fq = uw_fq;
         if (g_uw_wide && uw_fs_fragx(fs)) key.uw_fx = 1.0f / uw_factor();  // decals: gl_FragCoord over the game's 16:9 size
         {   // ui_dump trigger: create the file  <storage>/Persona 5 Royal/p5r/ui_dump  and every time it is touched (its modification time
             // changes) two frames of draws into the UI target are written to the log ("uidump ...").
@@ -2073,9 +2076,9 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
                 char u2_buf[200];
-                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f box %d %d %d %d%s", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
+                std::snprintf(u2_buf, sizeof u2_buf, "#%zu dt%d %.8s n %llu vp %.0f %.0f %.0f %.0f box %d %d %d %d%s ux %.2f sw%d fq%d", u2_lines.size(), g_state.depth.depth_test ? 1 : 0,
                               vs->hash.c_str(), (unsigned long long)(indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1])), vp.x, vp.y, vp.width, vp.height,
-                              u2_bx[0], u2_bx[1], u2_bx[2], u2_bx[3], u2_ok ? "" : " (unread)");
+                              u2_bx[0], u2_bx[1], u2_bx[2], u2_bx[3], u2_ok ? "" : " (unread)", double(s_u2_ux), s_u2_sw ? 1 : 0, s_u2_fq ? 1 : 0);
                 for (const char* q = u2_buf; *q; q++) u2_sig = (u2_sig ^ uint8_t(*q)) * 1099511628211ull;
                 {
                     static thread_local std::vector<uint64_t> u3_prev(700, 0);
