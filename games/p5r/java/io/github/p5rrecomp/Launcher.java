@@ -87,11 +87,33 @@ public class Launcher extends Activity {
     final Map<String, String> config = new LinkedHashMap<>();
     TextView status;
     Button play;
-    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_CPK = 7, PICK_DRIVER = 8;
+    LinearLayout[] groups = new LinearLayout[3];  // launcher02: System, Graphics, Controls
+    Button[] tabs = new Button[3];
+    static final int PICK_ZIP = 1, PICK_FOLDER = 2, PICK_GAME = 3, PICK_KEYS = 4, PREPARE = 6, PICK_DRIVER = 8;
 
     String t(String spanish, String english) { return Lang.t(spanish, english); }
 
     String label(Option o) { return t(o.labelsEs[o.pick], o.labelsEn[o.pick]); }
+
+    static int groupOf(String key) {
+        switch (key) {
+            case "language": case "NX_FPS_CAP": case "NX_SHOW_FPS": case "NX_NO_CROWD":
+                return 0;
+            case "NX_ULTRAWIDE": case "RESOLUTION": case "NX_FSR": case "NX_HUD_1080": case "GRAPHICS":
+            case "NX_SHADOWS": case "NX_MALI_LOW_SHADOWS": case "NX_DISABLE_BLOOM":
+                return 1;
+            default:
+                return 2;
+        }
+    }
+
+    void showTab(int tab) {
+        for (int k = 0; k < 3; k++) {
+            groups[k].setVisibility(k == tab ? View.VISIBLE : View.GONE);
+            tabs[k].setBackgroundColor(k == tab ? Color.rgb(230, 0, 18) : Color.rgb(60, 20, 24));
+        }
+        getSharedPreferences("launcher", MODE_PRIVATE).edit().putInt("tab", tab).apply();
+    }
 
     Option findOption(String key) {
         for (Option o : options) {
@@ -283,10 +305,9 @@ public class Launcher extends Activity {
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"},
                 new String[] {"360p", "480p", "720p", "1080p"}, 2));
-        options.add(new Option("NX_P5R_ASPECT_20_9", "Relación de aspecto nativa (20:9)",
-                "Native aspect ratio (20:9)", new String[] {"0", "1"},
-                new String[] {"Desactivada", "Activada"},
-                new String[] {"Off", "On"}, 0));
+        options.add(new Option("NX_ULTRAWIDE", "Ultrapanorámico", "Ultrawide", new String[] {"0", "1"},
+                new String[] {"Desactivado (16:9)", "Activado (formato de la pantalla)"},
+                new String[] {"Off (16:9)", "On (screen aspect)"}, 0));
         options.add(new Option("NX_FSR", "Superresolución (FSR 1.0)", "Super resolution (FSR 1.0)",
                 new String[] {"0", "1"},
                 new String[] {"Desactivada", "Activada"},
@@ -320,13 +341,11 @@ public class Launcher extends Activity {
         options.add(new Option("NX_TOUCH_OPACITY", "Opacidad de los botones", "Button opacity",
                 new String[] {"50", "85", "100"}, new String[] {"Baja", "Normal", "Alta"},
                 new String[] {"Low", "Normal", "High"}, 1));
+        options.add(new Option("NX_VIBRATION", "Vibración", "Vibration", new String[] {"100", "0"},
+                new String[] {"Activada", "Desactivada"}, new String[] {"On", "Off"}, 0));
         options.add(new Option("NX_NO_CROWD", "Gente / Multitudes de NPCs", "Crowd NPCs",
                 new String[] {"0", "1"},
                 new String[] {"Activada (normal)", "Desactivada (más FPS)"},
-                new String[] {"Enabled (normal)", "Disabled (more FPS)"}, 0));
-        options.add(new Option("NX_DISABLE_BLOOM", "Post-procesado (bloom/brillo)", "Post-processing (bloom)",
-                new String[] {"0", "1"},
-                new String[] {"Activado (normal)", "Desactivado (más FPS)"},
                 new String[] {"Enabled (normal)", "Disabled (more FPS)"}, 0));
         options.add(new Option("NX_GAMEPAD_LAYOUT", "Botones del mando físico", "Physical gamepad buttons",
                 new String[] {"0", "1"},
@@ -387,19 +406,30 @@ public class Launcher extends Activity {
         header.addView(play, new LinearLayout.LayoutParams(dp(180), dp(52)));
         root.addView(header);
 
-        addRow(root, t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        pick(PICK_GAME, "*/*", false);
-                    }
-                });
-        addRow(root, t("Claves (prod.keys)", "Keys (prod.keys)"), t("Elegir", "Choose"), new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pick(PICK_KEYS, "*/*", true);
-            }
-        });
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(0, 0, 0, dp(8));
+        String[] tabNames = {t("Sistema", "System"), t("Gráficos", "Graphics"), t("Controles", "Controls")};
+        for (int k = 0; k < 3; k++) {
+            final int tab = k;
+            tabs[k] = new Button(this);
+            tabs[k].setAllCaps(false);
+            tabs[k].setTextColor(Color.WHITE);
+            tabs[k].setText(tabNames[k]);
+            tabs[k].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showTab(tab);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            if (k < 2) lp.rightMargin = dp(6);
+            tabRow.addView(tabs[k], lp);
+            groups[k] = new LinearLayout(this);
+            groups[k].setOrientation(LinearLayout.VERTICAL);
+        }
+        root.addView(tabRow);
+        for (int k = 0; k < 3; k++) root.addView(groups[k]);
 
         for (final Option o : options) {
             LinearLayout row = new LinearLayout(this);
@@ -425,7 +455,7 @@ public class Launcher extends Activity {
                 }
             });
             value.setTag(o);
-            root.addView(row);
+            groups[groupOf(o.key)].addView(row);
         }
 
         LinearLayout edit = new LinearLayout(this);
@@ -453,7 +483,7 @@ public class Launcher extends Activity {
                 startActivity(new Intent(Launcher.this, ControlsEditor.class));
             }
         });
-        root.addView(edit);
+        groups[2].addView(edit);
 
         // Saves: in from a ZIP or a folder (a Switch backup or another player's), out to a ZIP in Download.
         LinearLayout saves = new LinearLayout(this);
@@ -495,34 +525,7 @@ public class Launcher extends Activity {
                 exportSaves();
             }
         });
-        root.addView(saves);
-
-        // Translation CPK import
-        LinearLayout transRow = new LinearLayout(this);
-        transRow.setOrientation(LinearLayout.HORIZONTAL);
-        transRow.setGravity(Gravity.CENTER_VERTICAL);
-        transRow.setPadding(0, dp(4), 0, dp(4));
-        TextView transName = new TextView(this);
-        transName.setText(t("Traducción / Paquete (.cpk)", "Translation / CPK mod"));
-        transName.setTextColor(Color.WHITE);
-        transName.setTextSize(17);
-        transRow.addView(transName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        Button transButton = new Button(this);
-        transButton.setAllCaps(false);
-        transButton.setMinWidth(dp(180));
-        transButton.setText(t("Importar CPK", "Import CPK"));
-        transRow.addView(transButton);
-        transButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!hasAccess()) {
-                    askAccess();
-                    return;
-                }
-                pick(PICK_CPK, "*/*", false);
-            }
-        });
-        root.addView(transRow);
+        groups[0].addView(saves);
 
         // Custom GPU driver (e.g. Mesa Turnip for Adreno): imported into the app's private files, opened by the runtime
         LinearLayout drvRow = new LinearLayout(this);
@@ -555,7 +558,7 @@ public class Launcher extends Activity {
                 removeDriver();
             }
         });
-        root.addView(drvRow);
+        groups[0].addView(drvRow);
         showDriver();
 
         play.setOnClickListener(new View.OnClickListener() {
@@ -593,6 +596,7 @@ public class Launcher extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+        showTab(getSharedPreferences("launcher", MODE_PRIVATE).getInt("tab", 1));
     }
 
     void refresh() {
@@ -609,6 +613,8 @@ public class Launcher extends Activity {
                     else v = "720p";
                 }
             }
+            if ("NX_ULTRAWIDE".equals(o.key) && v != null && !v.isEmpty() && !v.equals("0")) v = "1";
+            if ("NX_VIBRATION".equals(o.key) && v != null && !v.isEmpty() && !v.equals("0")) v = "100";
             for (int k = 0; v != null && k < o.values.length; k++)
                 if (o.values[k].equals(v)) o.pick = k;
         }
@@ -724,10 +730,6 @@ public class Launcher extends Activity {
             importDriver(data.getData());
             return;
         }
-        if (request == PICK_CPK) {
-            importCpk(data.getData());
-            return;
-        }
         try {
             SaveFiles.Result r = request == PICK_ZIP ? SaveFiles.importZip(getContentResolver(), data.getData())
                     : request == PICK_FOLDER ? SaveFiles.importTree(getContentResolver(), data.getData()) : null;
@@ -813,7 +815,14 @@ public class Launcher extends Activity {
         dataDir().mkdirs();
         if (!dataDir().isDirectory()) return;
         load();
+        final String oldVib = config.get("NX_VIBRATION");  // launcher02: keep a custom strength (1..100) when it stays on
+        final String oldUw = config.get("NX_ULTRAWIDE");  // launcher01: keep a custom WxH / W:H when it stays on
         for (Option o : options) config.put(o.key, o.values[o.pick]);
+        final boolean uw = "1".equals(config.get("NX_ULTRAWIDE"));
+        if (uw && oldUw != null && !oldUw.isEmpty() && !oldUw.equals("0")) config.put("NX_ULTRAWIDE", oldUw);
+        config.put("NX_P5R_ASPECT_20_9", uw ? "1" : "0");
+        if ("100".equals(config.get("NX_VIBRATION")) && oldVib != null && oldVib.matches("[1-9][0-9]?|100"))
+            config.put("NX_VIBRATION", oldVib);
         final String res = config.get("RESOLUTION");
         if ("360p".equals(res)) {
             config.put("NX_HANDHELD", "1");
@@ -935,26 +944,6 @@ public class Launcher extends Activity {
                             libName));
         } catch (Exception e) {
             tell(t("No se pudo importar el driver", "Driver import failed"), String.valueOf(e.getMessage()));
-        }
-    }
-
-    void importCpk(Uri uri) {
-        try {
-            File cpkDir = new File(dataDir(), "mods" + File.separator + "translation" + File.separator + "romfs" + File.separator + "CPK");
-            if (!cpkDir.exists()) cpkDir.mkdirs();
-            File dest = new File(cpkDir, "PATCH1.CPK");
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 OutputStream out = new FileOutputStream(dest)) {
-                if (in == null) throw new java.io.IOException("Cannot open selected file");
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            }
-            Toast.makeText(this, t("Traducción instalada en mods/translation/ (PATCH1.CPK)",
-                    "Translation installed to mods/translation/ (as PATCH1.CPK)"), Toast.LENGTH_LONG).show();
-        } catch (Exception e) {
-            Toast.makeText(this, t("Error al importar CPK: " + e.getMessage(),
-                    "Error importing CPK: " + e.getMessage()), Toast.LENGTH_LONG).show();
         }
     }
 
