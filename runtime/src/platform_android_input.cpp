@@ -261,7 +261,15 @@ int32_t on_input(android_app*, AInputEvent* e) {
             uint64_t b = touch_hit(x / g_w, y / g_h, g_w / g_h);
             bool left = !b && touch_stick_side(x / g_w);
             Stick stick = b ? kNoStick : left ? kLeftStick : touch_right_stick() ? kRightStick : kNoStick;
-            if (b || stick) g_touches.push_back({id, x, y, x, y, stick, b, now});
+            if (b || stick) {
+                float cx = x, cy = y;  // the left stick is fixed: its centre is where the ring rests (the right one still starts at the finger)
+                if (stick == kLeftStick) {
+                    float rx, ry, rr;
+                    touch_stick_rest(rx, ry, rr);
+                    cx = rx * g_w, cy = ry * g_h;
+                }
+                g_touches.push_back({id, cx, cy, x, y, stick, b, now});
+            }
         } else {
             bool left = x < g_w * 0.5f;
             g_touches.push_back({id, x, y, x, y, left ? kLeftStick : kNoStick,
@@ -360,11 +368,9 @@ size_t touch_overlay(OverlayShape* out, size_t max) {
     const bool idle = g_touches.empty() && monotonic_ns() - g_last_touch_ns > kTouchIdleNs;
     const float shade = touch_opacity_scale() * (idle ? 0.35f : 1.0f);
     const Touch* stick = nullptr;
-    const Touch* camera = nullptr;
     uint64_t held = 0;
     for (const auto& t : g_touches) {
         if (t.stick == kLeftStick) stick = &t;
-        if (t.stick == kRightStick) camera = &t;
         held |= t.button;
     }
     for (const auto& l : g_latched) held |= l.button;
@@ -385,7 +391,7 @@ size_t touch_overlay(OverlayShape* out, size_t max) {
         touch_stick_rest(sx, sy, sr);
         out[k++] = {sx, sy, sr, std::min(1.0f, 0.08f * shade)};
     }
-    if (camera) draw_stick(*camera);
+    // The camera stick (right) stays invisible while it is touched.
     return k;
 }
 
