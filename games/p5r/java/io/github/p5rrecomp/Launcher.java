@@ -382,7 +382,7 @@ public class Launcher extends Activity {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, 0, 0, dp(10));
+        header.setPadding(0, 0, 0, dp(16));  // launcher03: as far from the tabs as two option buttons are from each other
         LinearLayout headerText = new LinearLayout(this);
         headerText.setOrientation(LinearLayout.VERTICAL);
 
@@ -431,7 +431,26 @@ public class Launcher extends Activity {
             groups[k].setOrientation(LinearLayout.VERTICAL);
         }
         root.addView(tabRow);
-        for (int k = 0; k < 3; k++) root.addView(groups[k]);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        for (int k = 0; k < 3; k++) body.addView(groups[k]);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(body);
+        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+
+        addRow(groups[0], t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        pick(PICK_GAME, "*/*", false);
+                    }
+                });
+        addRow(groups[0], t("Claves (prod.keys)", "Keys (prod.keys)"), t("Elegir", "Choose"), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pick(PICK_KEYS, "*/*", true);
+            }
+        });
 
         for (final Option o : options) {
             LinearLayout row = new LinearLayout(this);
@@ -595,9 +614,7 @@ public class Launcher extends Activity {
             }
         });
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
+        setContentView(root);
         showTab(getSharedPreferences("launcher", MODE_PRIVATE).getInt("tab", 1));
     }
 
