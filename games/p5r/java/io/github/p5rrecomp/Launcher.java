@@ -97,7 +97,7 @@ public class Launcher extends Activity {
 
     static int groupOf(String key) {
         switch (key) {
-            case "language": case "NX_FPS_CAP": case "NX_SHOW_FPS": case "NX_NO_CROWD":
+            case "language": case "NX_FPS_CAP": case "NX_SHOW_FPS": case "NX_NO_CROWD": case "NX_BOOT_SKIP":
                 return 0;
             case "NX_ULTRAWIDE": case "RESOLUTION": case "NX_FSR": case "NX_HUD_1080": case "GRAPHICS":
             case "NX_SHADOWS": case "NX_MALI_LOW_SHADOWS": case "NX_DISABLE_BLOOM":
@@ -349,6 +349,9 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"Activada (normal)", "Desactivada (más FPS)"},
                 new String[] {"Enabled (normal)", "Disabled (more FPS)"}, 0));
+        // launcher04: one switch for both (save() writes NX_SKIP_MOVIES with it)
+        options.add(new Option("NX_BOOT_SKIP", "Saltar la intro", "Skip intro", new String[] {"0", "1"},
+                new String[] {"Desactivado", "Activado"}, new String[] {"Off", "On"}, 0));
         options.add(new Option("NX_GAMEPAD_LAYOUT", "Botones del mando físico", "Physical gamepad buttons",
                 new String[] {"0", "1"},
                 new String[] {"Nintendo (A dcha, B abajo)", "Xbox / PC (A abajo, B dcha)"},
@@ -405,7 +408,7 @@ public class Launcher extends Activity {
         play.setAllCaps(false);
         play.setBackgroundColor(Color.rgb(230, 0, 18));
         play.setTextColor(Color.WHITE);
-        header.addView(play, new LinearLayout.LayoutParams(dp(180), dp(52)));
+        header.addView(play, new LinearLayout.LayoutParams(btnW(), dp(BTN_H)));
         root.addView(header);
 
         LinearLayout tabRow = new LinearLayout(this);
@@ -424,7 +427,7 @@ public class Launcher extends Activity {
                     showTab(tab);
                 }
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(BTN_H), 1);
             if (k < 2) lp.rightMargin = dp(6);
             tabRow.addView(tabs[k], lp);
             groups[k] = new LinearLayout(this);
@@ -436,6 +439,8 @@ public class Launcher extends Activity {
         for (int k = 0; k < 3; k++) body.addView(groups[k]);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(body);
+        scroll.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);  // launcher04: the bar sits in the padding, not on the buttons
+        scroll.setPadding(0, 0, dp(14), 0);
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         addRow(groups[0], t("Archivo del juego (.nsp / .xci)", "Game file (.nsp / .xci)"), t("Elegir", "Choose"),
@@ -463,9 +468,8 @@ public class Launcher extends Activity {
             name.setTextSize(17);
             row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             final Button value = new Button(this);
-            value.setAllCaps(false);
-            value.setMinWidth(dp(180));
-            row.addView(value);
+            flat(value);
+            row.addView(value, new LinearLayout.LayoutParams(btnW(), dp(BTN_H)));
             value.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -489,10 +493,9 @@ public class Launcher extends Activity {
         editName.setTextSize(17);
         edit.addView(editName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button editButton = new Button(this);
-        editButton.setAllCaps(false);
-        editButton.setMinWidth(dp(180));
+        flat(editButton);
         editButton.setText(t("Mover", "Move"));
-        edit.addView(editButton);
+        edit.addView(editButton, new LinearLayout.LayoutParams(btnW(), dp(BTN_H)));
         editButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -517,15 +520,15 @@ public class Launcher extends Activity {
         savesName.setTextSize(17);
         saves.addView(savesName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button importButton = new Button(this);
-        importButton.setAllCaps(false);
-        importButton.setMinWidth(dp(88));
+        flat(importButton);
         importButton.setText(t("Importar", "Import"));
-        saves.addView(importButton);
+        saves.addView(importButton, new LinearLayout.LayoutParams(halfW(), dp(BTN_H)));
         Button exportButton = new Button(this);
-        exportButton.setAllCaps(false);
-        exportButton.setMinWidth(dp(88));
+        flat(exportButton);
         exportButton.setText(t("Exportar", "Export"));
-        saves.addView(exportButton);
+        LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(halfW(), dp(BTN_H));
+        exportLp.leftMargin = dp(BTN_GAP);
+        saves.addView(exportButton, exportLp);
         importButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -558,15 +561,15 @@ public class Launcher extends Activity {
         driverName.setTextSize(17);
         drvRow.addView(driverName, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button drvImport = new Button(this);
-        drvImport.setAllCaps(false);
-        drvImport.setMinWidth(dp(88));
+        flat(drvImport);
         drvImport.setText(t("Importar", "Import"));
-        drvRow.addView(drvImport);
+        drvRow.addView(drvImport, new LinearLayout.LayoutParams(halfW(), dp(BTN_H)));
         Button drvRemove = new Button(this);
-        drvRemove.setAllCaps(false);
-        drvRemove.setMinWidth(dp(88));
+        flat(drvRemove);
         drvRemove.setText(t("Quitar", "Remove"));
-        drvRow.addView(drvRemove);
+        LinearLayout.LayoutParams removeLp = new LinearLayout.LayoutParams(halfW(), dp(BTN_H));
+        removeLp.leftMargin = dp(BTN_GAP);
+        drvRow.addView(drvRemove, removeLp);
         drvImport.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -840,6 +843,8 @@ public class Launcher extends Activity {
         final boolean uw = "1".equals(config.get("NX_ULTRAWIDE"));
         if (uw && oldUw != null && !oldUw.isEmpty() && !oldUw.equals("0")) config.put("NX_ULTRAWIDE", oldUw);
         config.put("NX_P5R_ASPECT_20_9", uw ? "1" : "0");
+        if ("1".equals(config.get("NX_BOOT_SKIP"))) config.put("NX_SKIP_MOVIES", "1");  // launcher04
+        else config.remove("NX_SKIP_MOVIES");
         if ("100".equals(config.get("NX_VIBRATION")) && oldVib != null && oldVib.matches("[1-9][0-9]?|100"))
             config.put("NX_VIBRATION", oldVib);
         final String res = config.get("RESOLUTION");
@@ -872,6 +877,43 @@ public class Launcher extends Activity {
     }
 
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    // launcher04: every button is BTN_H high; the option, play and picker buttons share one width (the widest label of
+    // any option, at least 180 dp); the two buttons of a row share that width between them.
+    static final int BTN_H = 48, BTN_GAP = 6;
+    int btnWidth;
+
+    int btnW() {
+        if (btnWidth == 0) {
+            android.graphics.Paint paint = new Button(this).getPaint();
+            float widest = 0;
+            for (Option o : options)
+                for (int k = 0; k < o.values.length; k++)
+                    widest = Math.max(widest, Math.max(paint.measureText(o.labelsEs[k]), paint.measureText(o.labelsEn[k])));
+            btnWidth = Math.max(dp(180), (int) Math.ceil(widest) + dp(24));
+        }
+        return btnWidth;
+    }
+
+    int halfW() { return (btnW() - dp(BTN_GAP)) / 2; }
+
+    // The flat look of the tabs and Play for every other button (the theme's own background adds insets, so the
+    // buttons looked smaller than their size).
+    void flat(Button b) {
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setTextColor(Color.WHITE);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setSingleLine(true);
+        b.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
+        bg.addState(new int[] {android.R.attr.state_pressed}, new android.graphics.drawable.ColorDrawable(Color.rgb(120, 30, 40)));
+        bg.addState(new int[] {}, new android.graphics.drawable.ColorDrawable(Color.rgb(60, 20, 24)));
+        b.setBackground(bg);
+    }
 
     // ---- custom GPU driver ------------------------------------------------------------------------------------
     // <files>/gpu_driver/<name>.so and active.txt (its name): the runtime opens it with libadrenotools instead of the
@@ -977,11 +1019,10 @@ public class Launcher extends Activity {
         name.setTextSize(17);
         row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         Button b = new Button(this);
-        b.setAllCaps(false);
-        b.setMinWidth(dp(180));
+        flat(b);
         b.setText(button);
         b.setOnClickListener(click);
-        row.addView(b);
+        row.addView(b, new LinearLayout.LayoutParams(btnW(), dp(BTN_H)));
         root.addView(row);
     }
 }
