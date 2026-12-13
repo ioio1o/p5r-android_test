@@ -357,8 +357,19 @@ void WindowInitialize(CPU& c) {  // NVNboolean (NVNwindow*, const NVNwindowBuild
 
 void WindowFinalize(CPU& c) { destroy(c.x[0]); }
 
+// Frame pacing state: a present queues its pacing (interval) and the next acquire sleeps it (see pace_present).
+void pace_present(int interval);
+bool g_pace_pending = false;
+int g_pace_interval = 0;
+uint64_t g_work_from = 0;  // end of the last pacing: where the frame's own work starts
+
 // NVNwindowAcquireTextureResult (NVNwindow*, NVNsync* textureAvailableSync, int* textureIndex)
 void WindowAcquireTexture(CPU& c) {
+    if (g_pace_pending) {
+        g_pace_pending = false;
+        pace_present(g_pace_interval);
+        g_work_from = plat::monotonic_ns();
+    }
     auto* w = get<Window>(c.x[0]);
     int index = 0;
     if (w && w->active > 0) {
@@ -637,8 +648,9 @@ void pace_present(int interval) {
 void QueuePresentTexture(CPU& c) {
     dropouts_present();
     const uint64_t origin = g_frame_origin.exchange(0);  // set by the game for this frame (frame_origin_ns), or 0
-    // The frame's work, from the end of the last present's pacing to just before the next pace sleep (perf_hint.cpp: ADPF on Android).
-    static uint64_t work_from = 0;
+    // The frame's work, from the end of the last pacing to the next present (perf_hint.cpp: ADPF on Android).
+    uint64_t& work_from = g_work_from;
+    static const bool pace_at_present = std::getenv("NX_PACE_AT_PRESENT") != nullptr;
     tl("present>");
     {
         static thread_local bool marked = false;
@@ -671,7 +683,10 @@ void QueuePresentTexture(CPU& c) {
             next_slot ^= 1;
         }
         if (work_from) plat::perf_hint_frame(int64_t(plat::monotonic_ns() - work_from));
-        pace_present(w->interval);
+        if (pace_at_present)
+            pace_present(w->interval);
+        else
+            g_pace_interval = w->interval, g_pace_pending = true;  // slept by the next nvnWindowAcquireTexture, outside the game's lock
     }
     work_from = plat::monotonic_ns();
     uint64_t n = ++g_presents;
