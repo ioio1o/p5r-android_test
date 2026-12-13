@@ -1835,10 +1835,17 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // by that many pixels of the 1920x1080 UI space (right / down positive); both unset or 0 = untouched. The game draws it right after the
     // minimap (see above): it is the run of draws without depth test that starts with the first draw after the minimap's run and goes on
     // while the draws lie on the right half of the UI (first vertices at x >= 900; the calendar card that follows starts on the left).
+    // NX_UW_HUD_LOCATION_SCALE (1 = normal, 0.25 .. 3) scales it about the bottom right corner of its fill quad, so the card stays in its corner;
+    // the offsets then move it.
     // NX_UW_HUD_LOG=1 lists the draws of the run (shader, vertex count, box, texture) for the first frames, to refine the rule.
     {
         static const float s_cd_dx = std::getenv("NX_UW_HUD_LOCATION_DX") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DX"))) : 0.0f;
         static const float s_cd_dy = std::getenv("NX_UW_HUD_LOCATION_DY") ? float(std::atof(std::getenv("NX_UW_HUD_LOCATION_DY"))) : 0.0f;
+        static const float s_cd_sc = [] {
+            const char* v = std::getenv("NX_UW_HUD_LOCATION_SCALE");
+            const float f = v ? float(std::atof(v)) : 1.0f;
+            return f > 0.0f ? std::min(std::max(f, 0.25f), 3.0f) : 1.0f;  // not a number, 0 or negative: normal
+        }();
         static const float s_cd_ref = std::getenv("NX_UW_LOCATION_Y") ? float(std::atof(std::getenv("NX_UW_LOCATION_Y"))) : 652.0f;
         static const bool s_cd_log = std::getenv("NX_UW_HUD_LOG") && std::getenv("NX_UW_HUD_LOG")[0] == '1';
         if (g_uw_wide && (s_cd_dx != 0.0f || s_cd_dy != 0.0f || s_cd_ref > 0.0f || s_cd_log) && t.color_count && t.colors[0] &&
@@ -1848,6 +1855,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static thread_local uint64_t cd_frame = ~0ull;
                 static thread_local bool cd_active = false;
                 static thread_local float cd_y0 = 0.0f;  // y of the card's fill quad this time
+                static thread_local float cd_px = 0.0f, cd_py = 0.0f;  // its bottom right corner (guest units): the scale pivot
                 static thread_local int cd_logged = 0;
                 const uint64_t cd_now = g_frame.load();
                 if (cd_frame != cd_now) cd_frame = cd_now, cd_active = false;
@@ -1885,10 +1893,19 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                     if (!cd_active && ok && cd_count == 4 && vs->hash.compare(0, 8, "6b3a35b4") == 0 && std::fabs((b[2] - b[0]) - 735.0f) < 3.0f &&
                         std::fabs((b[3] - b[1]) - 330.0f) < 3.0f)
-                        cd_active = true, cd_y0 = b[1];
+                        cd_active = true, cd_y0 = b[1], cd_px = b[2], cd_py = b[3];
                     if (cd_depth || !ok || b[0] < 900.0f || b[1] < 600.0f) cd_active = false;  // the run is over
                     else {
-                        if (cd_active) vp.x += s_cd_dx, vp.y += s_cd_dy + ((s_cd_ref > 0.0f && cd_y0 > 0.0f) ? std::max(-250.0f, std::min(250.0f, s_cd_ref - cd_y0)) : 0.0f);
+                        if (cd_active) {
+                            vp.y += (s_cd_ref > 0.0f && cd_y0 > 0.0f) ? std::max(-250.0f, std::min(250.0f, s_cd_ref - cd_y0)) : 0.0f;
+                            if (s_cd_sc != 1.0f) {
+                                // guest x 0..1920 spans 0.1..0.9 of the widened viewport, guest y 0..1080 all of its height
+                                const float px = vp.x + vp.width * (0.1f + 0.8f * cd_px / 1920.0f), py = vp.y + vp.height * (cd_py / 1080.0f);
+                                vp.x = px + (vp.x - px) * s_cd_sc, vp.y = py + (vp.y - py) * s_cd_sc;
+                                vp.width *= s_cd_sc, vp.height *= s_cd_sc;
+                            }
+                            vp.x += s_cd_dx, vp.y += s_cd_dy;
+                        }
                         if (s_cd_log && cd_logged < 120) {
                             cd_logged++;
                             uint32_t tw = 0, th = 0;
