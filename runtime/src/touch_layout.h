@@ -31,6 +31,8 @@ float touch_opacity_scale();
 uint64_t touch_hit(float x, float y, float aspect);
 // The other half of the screen (not the stick's), where no button is, drags the right stick (P5R: the camera).
 bool touch_right_stick();
+// The d-pad is an invisible swipe area (the stick's half outside the stick's grab area and the buttons).
+bool touch_dpad_swipe();
 constexpr float kStickRing = 0.12f;  // the stick ring's radius at rest, a fraction of the screen height
 // Where the stick's ring is drawn at rest (x, y across the screen, r a fraction of its height). The left stick takes
 // the touches of that half of the screen that miss the buttons.

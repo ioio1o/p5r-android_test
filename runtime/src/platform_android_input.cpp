@@ -57,7 +57,7 @@ namespace nx::plat {
 namespace {
 std::mutex g_in;
 PadState g_pad_buttons;  // controller state
-enum Stick : uint8_t { kNoStick, kLeftStick, kRightStick };
+enum Stick : uint8_t { kNoStick, kLeftStick, kRightStick, kSwipeDpad };
 struct Touch {
     int32_t id;
     float x0, y0, x, y;
@@ -267,7 +267,10 @@ int32_t on_input(android_app*, AInputEvent* e) {
                 float rx, ry, rr;
                 touch_stick_rest(rx, ry, rr);
                 cx = rx * g_w, cy = ry * g_h;
-                if (std::hypot(x - cx, y - cy) > kStickGrab * rr * g_h) stick = kNoStick;  // elsewhere on its half: nothing
+                if (std::hypot(x - cx, y - cy) > kStickGrab * rr * g_h) {  // elsewhere on its half: the swipe d-pad when chosen, else nothing
+                    stick = touch_dpad_swipe() ? kSwipeDpad : kNoStick;
+                    if (stick == kSwipeDpad) cx = x, cy = y;  // a swipe starts where the finger landed
+                }
             }
             if (b || stick) g_touches.push_back({id, cx, cy, x, y, stick, b, now});
         } else {
@@ -344,6 +347,11 @@ void read_pad(PadState& p) {
             // A drawn layout's stick pushed nearly all the way may hold a button too (Wonder: Y, dash), so running
             // needs no second thumb on the right side.
             if (drawn && std::abs(dx) > 0.85f) p.buttons |= touch_stick_full_button();
+        } else if (t.stick == kSwipeDpad) {  // the way the thumb went from where it landed, as d-pad presses (four ways)
+            if (std::hypot(dx, dy) > 0.3f) {
+                if (std::abs(dx) >= std::abs(dy)) p.buttons |= dx > 0 ? kRight : kLeft;
+                else p.buttons |= dy > 0 ? kDown : kUp;
+            }
         } else if (t.stick == kRightStick) {
             float sx = dx * camera_sens();
             float sy = -dy * camera_sens();

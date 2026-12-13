@@ -127,9 +127,11 @@ const std::vector<TouchButton>& buttons() {
         std::vector<TouchButton> out;
         const Layout* l = layout();
         if (!l) return out;
+        const bool swipe = touch_dpad_swipe();  // the d-pad is a swipe area: its four buttons are neither drawn nor hit
         for (size_t k = 0; k < l->count; k++) {
+            if (swipe && (l->buttons[k].b.button & (kUp | kDown | kLeft | kRight))) continue;
             out.push_back(l->buttons[k].b);
-            layout_entry(l->buttons[k].name, out[k].x, out[k].y, out[k].r);
+            layout_entry(l->buttons[k].name, out.back().x, out.back().y, out.back().r);
         }
         float scale = float(std::clamp(env_int("NX_TOUCH_SIZE", 100), 50, 160)) / 100.0f;
         for (auto& b : out) b.r *= scale;
@@ -184,6 +186,19 @@ const TouchButton* touch_buttons(size_t& count) {
 }
 
 bool touch_right_stick() { return layout() && layout()->right_stick; }
+
+// NX_TOUCH_DPAD=1 (launcher: D-pad: swipe), for a layout that has a d-pad: no d-pad buttons, a swipe area instead.
+bool touch_dpad_swipe() {
+    static const bool on = [] {
+        const char* e = std::getenv("NX_TOUCH_DPAD");
+        const Layout* l = layout();
+        if (!(e && e[0] == '1') || !l) return false;
+        for (size_t k = 0; k < l->count; k++)
+            if (l->buttons[k].b.button == kUp) return true;
+        return false;
+    }();
+    return on;
+}
 
 // The stick's ring at rest: the layout's place (NX_TOUCH_MIRROR=1: mirrored), or the launcher's (STICK:x,y,r).
 void touch_stick_rest(float& x, float& y, float& r) {

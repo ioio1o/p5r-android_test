@@ -341,6 +341,8 @@ public class Launcher extends Activity {
         options.add(new Option("NX_TOUCH_OPACITY", "Opacidad de los botones", "Button opacity",
                 new String[] {"50", "85", "100"}, new String[] {"Baja", "Normal", "Alta"},
                 new String[] {"Low", "Normal", "High"}, 1));
+        options.add(new Option("NX_TOUCH_DPAD", "Cruceta", "D-pad", new String[] {"0", "1"},
+                new String[] {"Botones", "Deslizar (sin botones)"}, new String[] {"Buttons", "Swipe (no buttons)"}, 0));
         options.add(new Option("NX_VIBRATION", "Vibración", "Vibration", new String[] {"100", "0"},
                 new String[] {"Activada", "Desactivada"}, new String[] {"On", "Off"}, 0));
         options.add(new Option("NX_NO_CROWD", "Gente / Multitudes de NPCs", "Crowd NPCs",
