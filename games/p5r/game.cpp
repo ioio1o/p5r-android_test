@@ -586,7 +586,16 @@ void pool_assist_hook(CPU& c) {
         static uint64_t hc = 0; static int pl = 0;
         const uint64_t pr = (uint64_t)g_frame.load();
         if ((hc++ % 40) == 0 && pr >= 380 && pr < 1300 && pl++ < 40)
-            log("p5r: pool assist queue %llx deq %llx enq %llx calls %llu ran %d total %llu present=%llu", (unsigned long long)qp, (unsigned long long)ld<uint64_t>(qp), (unsigned long long)ld<uint64_t>(qp + 0x20), (unsigned long long)hc, ran, (unsigned long long)total, (unsigned long long)pr);
+        {
+            // fc5c70(n) waits for pool n: [q+0x10] (done) == [q+0x20] (enqueued); the pool pointers sit at main+0x232d0a0 + 8 * n
+            const uint64_t q2 = ld<uint64_t>(g_main_base + 0x232d0a0 + 16);
+            const bool q2ok = q2 > 0x4000000000ull && q2 < 0x8000000000ull && !(q2 & 7);
+            log("p5r: pool assist queue %llx deq %llx done %llx enq %llx calls %llu ran %d total %llu present=%llu pool2 %llx done %llx enq %llx",
+                (unsigned long long)qp, (unsigned long long)ld<uint64_t>(qp), (unsigned long long)ld<uint64_t>(qp + 0x10),
+                (unsigned long long)ld<uint64_t>(qp + 0x20), (unsigned long long)hc, ran, (unsigned long long)total, (unsigned long long)pr,
+                (unsigned long long)(q2ok ? q2 : 0), (unsigned long long)(q2ok ? ld<uint64_t>(q2 + 0x10) : 0),
+                (unsigned long long)(q2ok ? ld<uint64_t>(q2 + 0x20) : 0));
+        }
     }
     call(c, g_title_wait_fn);
 }
@@ -612,6 +621,33 @@ void dump_code(uint64_t base) {
         if (!*end) break;
     }
 }
+
+#if NX_NCE
+// NX_P5R_POLL_US=<us> (50..8000): the resource-entry waits (main+fb2750 and main+fb25d0) look an entry up, and while it is missing sleep
+// 8 ms (mov w22/w21, #8000 -> usleep(ms)) and look again. The two sleeps become <us> microseconds long. Each site is checked first.
+void apply_poll_patch(const LoadedModule& main) {
+    const char* e = std::getenv("NX_P5R_POLL_US");
+    if (!e) return;
+    const long us = std::atol(e);
+    if (us < 50 || us > 8000) return;
+    struct Site { uint64_t off; uint32_t want; };
+    static const Site kPoll[] = {{0xfb2788, 0x52800000u | (8000u << 5) | 22u}, {0xfb25f8, 0x52800000u | (8000u << 5) | 21u}};
+    int done = 0;
+    for (const Site& st : kPoll) {
+        if (!main.info || st.off + 4 > main.info->text_size) continue;
+        const uint64_t address = main.base + st.off;
+        const uint32_t insn = ld<uint32_t>(address);
+        if (insn != st.want) {
+            log("p5r: poll patch: main+%llx is not the expected instruction (%08x)", (unsigned long long)st.off, insn);
+            continue;
+        }
+        const uint32_t patched = (insn & ~(0xFFFFu << 5)) | (uint32_t(us) << 5);
+        bool used_rwx = false;
+        if (nce::write_code_checked(address, &patched, sizeof patched, true, &used_rwx)) done++;
+    }
+    log("p5r: poll patch: %d of %zu poll sleeps set to %ld us", done, sizeof(kPoll) / sizeof(kPoll[0]), us);
+}
+#endif
 
 void interval_setter_hook(CPU& c) {
     scan_tasks();
@@ -973,6 +1009,7 @@ void game::after_init() {
 #endif
 #if NX_NCE
     if (m && std::getenv("NX_BOOT_SKIP") && std::getenv("NX_BOOT_SKIP")[0] == '1') apply_boot_skip(*m);
+    if (m) apply_poll_patch(*m);
 #endif
     if (m && std::getenv("NX_P5R_TRACE_BOOT") && std::getenv("NX_P5R_TRACE_BOOT")[0] == '1') {
         g_main_base = m->base;
