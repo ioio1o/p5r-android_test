@@ -261,15 +261,15 @@ int32_t on_input(android_app*, AInputEvent* e) {
             uint64_t b = touch_hit(x / g_w, y / g_h, g_w / g_h);
             bool left = !b && touch_stick_side(x / g_w);
             Stick stick = b ? kNoStick : left ? kLeftStick : touch_right_stick() ? kRightStick : kNoStick;
-            if (b || stick) {
-                float cx = x, cy = y;  // the left stick is fixed: its centre is where the ring rests (the right one still starts at the finger)
-                if (stick == kLeftStick) {
-                    float rx, ry, rr;
-                    touch_stick_rest(rx, ry, rr);
-                    cx = rx * g_w, cy = ry * g_h;
-                }
-                g_touches.push_back({id, cx, cy, x, y, stick, b, now});
+            float cx = x, cy = y;  // the left stick is fixed: its centre is where the ring rests (the right one still starts at the finger)
+            if (stick == kLeftStick) {
+                constexpr float kStickGrab = 1.6f;  // a touch within this many ring radii of the ring's centre takes the stick
+                float rx, ry, rr;
+                touch_stick_rest(rx, ry, rr);
+                cx = rx * g_w, cy = ry * g_h;
+                if (std::hypot(x - cx, y - cy) > kStickGrab * rr * g_h) stick = kNoStick;  // elsewhere on its half: nothing
             }
+            if (b || stick) g_touches.push_back({id, cx, cy, x, y, stick, b, now});
         } else {
             bool left = x < g_w * 0.5f;
             g_touches.push_back({id, x, y, x, y, left ? kLeftStick : kNoStick,
