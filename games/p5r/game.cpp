@@ -591,6 +591,28 @@ void pool_assist_hook(CPU& c) {
     call(c, g_title_wait_fn);
 }
 
+// NX_P5R_DUMP_CODE=off:len,off:len (hex offsets into main): logs those bytes, 32 per line, once at boot (to read the game's code off the log).
+void dump_code(uint64_t base) {
+    const char* e = std::getenv("NX_P5R_DUMP_CODE");
+    if (!e) return;
+    const char* q = e;
+    while (*q) {
+        char* end = nullptr;
+        const uint64_t off = std::strtoull(q, &end, 16);
+        if (end == q || *end != ':') break;
+        q = end + 1;
+        const uint64_t len = std::min<uint64_t>(std::strtoull(q, &end, 16), 0x2000);
+        if (end == q) break;
+        q = *end == ',' ? end + 1 : end;
+        for (uint64_t a = off; a < off + len; a += 32) {
+            char line[32 * 2 + 1];
+            for (int k = 0; k < 32; k++) std::snprintf(line + 2 * k, 3, "%02x", ld<uint8_t>(base + a + k));
+            log("p5r: code main+%llx %s", (unsigned long long)a, line);
+        }
+        if (!*end) break;
+    }
+}
+
 void interval_setter_hook(CPU& c) {
     scan_tasks();
     const uint64_t period = game_clock();
@@ -963,6 +985,7 @@ void game::after_init() {
     }
     if (m && (g_interval_setter = hook_function(m->base + 0x1048ee0, interval_setter_hook))) {
         g_main_base = m->base;
+        dump_code(m->base);
         if (!(g_title_wait_fn = hook_function(m->base + 0xccbbc0, pool_assist_hook))) log("p5r: the title wait hook could not be installed");
         else log("p5r: title wait hook installed");
         if (!g_task_create && !(g_task_create = hook_function(m->base + 0xfb8c70, task_create_hook)))
