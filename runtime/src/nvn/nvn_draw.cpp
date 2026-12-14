@@ -1794,7 +1794,12 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static thread_local int ud_idx = 0;
                 const uint64_t ud_now = g_frame.load();
                 if (ud_frame != ud_now) ud_frame = ud_now, ud_idx = 0;
-                if (ud_now % 300 == 0) {
+                static const uint64_t s_ud_every = [] {
+                    const char* v = std::getenv("NX_UW_UIDUMP_EVERY");
+                    const long n = v ? std::atol(v) : 300;
+                    return uint64_t(n >= 10 && n <= 3000 ? n : 300);
+                }();
+                if (ud_now % s_ud_every == 0) {
                     const uint64_t ud_count = indexed ? uint64_t(c.i[0]) : uint64_t(c.i[1]);
                     float b[4] = {0, 0, 0, 0};
                     bool ok = false;
