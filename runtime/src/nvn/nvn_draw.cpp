@@ -1306,6 +1306,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         const bool ui_pick = !s_uw_cam_patch || uw_ui_target || (s_uw_ui_learn ? uw_is_ui_vertex_shader(vs) : !g_state.depth.depth_test);
         bool uw_fq = false, uw_sw = false, uw_bb_ok = false;
         float uw_bb[4] = {0, 0, 0, 0};
+        float uw_dx = 0.0f;  // ui90: x shift (target pixels) of this draw's viewport
         if (g_uw_wide && (uw_vs_scaled(vs) || uw_ui_target) && ui_pick) {
             // A short draw (a triangle or a quad) that samples a widened render target is a screen-space pass (post
             // chain, composite): it already covers the widened target.
@@ -1470,6 +1471,56 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (uw_ui_target && !s_dialog_bars.empty() && !samples_wide && !full_quad && bar_base &&
                     std::find(s_dialog_bars.begin(), s_dialog_bars.end(), uint64_t(count)) != s_dialog_bars.end())
                     full_quad = true;
+            }
+            {  // ui90: the hide ring (see NX_UW_HIDE_RING)
+                static const bool s_hide_on = !(std::getenv("NX_UW_HIDE_RING") && std::getenv("NX_UW_HIDE_RING")[0] == '0');
+                static uint64_t s_ring_frame = ~0ull;
+                static bool s_ring_masks = false;
+                static float s_ring_c = -1e9f;
+                const uint64_t ring_now = g_frame.load();
+                if (ring_now != s_ring_frame) s_ring_frame = ring_now, s_ring_masks = false;
+                if (s_hide_on && uw_ui_target && !samples_wide && !full_quad && tex_empty && vs->hash.compare(0, 8, "6b3a35b4") == 0) {
+                    const uint64_t n = uint64_t(count);
+                    if (n == 6 && g_state.depth.depth_test && g_state.depth.stencil_test && g_state.stencil_ref[0] == 254) {
+                        s_ring_masks = true;
+                        if (s_ring_c > -1e8f) uw_dx = 0.25f * (s_ring_c - 960.0f);  // (the ring's centre of the last frame)
+                    } else if (n == 270 && s_ring_masks && !g_state.depth.depth_test && !g_state.attribs.empty() && !g_state.streams.empty()) {
+                        const VertexAttrib& va = g_state.attribs[0];
+                        const VkFormat vf = vk_vertex_format(va.format);
+                        if ((vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) &&
+                            va.stream < g_state.streams.size() && va.stream < 16) {
+                            const Range& vb = g_state.vertex_buffers[va.stream];
+                            const uint32_t stride = g_state.streams[va.stream].stride;
+                            const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                            const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                            const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                            if (base && (!indexed || (ib && isz && isz <= 4))) {
+                                float mn_x = 1e30f, mx_x = -1e30f, mn_y = 1e30f, mx_y = -1e30f;
+                                bool ok = true;
+                                for (uint64_t k = 0; k < n && ok; k++) {
+                                    uint32_t vi = 0;
+                                    if (indexed) {
+                                        std::memcpy(&vi, ib + k * isz, isz);
+                                        vi = uint32_t(int32_t(vi) + c.i[1]);
+                                    } else {
+                                        vi = uint32_t(c.i[0] + int32_t(k));
+                                    }
+                                    const uint64_t off = uint64_t(vi) * stride + va.offset;
+                                    float xy[2];
+                                    if (off + 8 > vb.size) { ok = false; break; }
+                                    std::memcpy(xy, base + off, 8);
+                                    if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) { ok = false; break; }
+                                    mn_x = std::min(mn_x, xy[0]), mx_x = std::max(mx_x, xy[0]);
+                                    mn_y = std::min(mn_y, xy[1]), mx_y = std::max(mx_y, xy[1]);
+                                }
+                                if (ok && mx_x - mn_x <= 90.0f && mx_y - mn_y <= 90.0f) {
+                                    s_ring_c = 0.5f * (mn_x + mx_x);
+                                    uw_dx = 0.25f * (s_ring_c - 960.0f);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             uw_fq = full_quad, uw_sw = samples_wide;
             if (!samples_wide && !full_quad) {
@@ -1741,6 +1792,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             uw_span(x, w, g_pass_extent.width);
             vp.x = float(x), vp.width = float(w);
         }
+        if (uw_dx != 0.0f) vp.x += uw_dx;
         if (g_state.has_scissor) {
             int32_t x = sc.offset.x, w = int32_t(sc.extent.width);
             uw_span(x, w, g_pass_extent.width);
