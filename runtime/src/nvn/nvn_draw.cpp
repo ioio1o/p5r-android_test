@@ -1400,11 +1400,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
             }
-            {  // ui82: the dialogue's black bars (see NX_UW_DIALOG_BARS_N)
+            {  // ui87: the dialogue's black bars (see NX_UW_DIALOG_BARS / NX_UW_DIALOG_BARS_N)
                 static const std::vector<uint64_t> s_dialog_bars = [] {
                     std::vector<uint64_t> v;
                     const char* e = std::getenv("NX_UW_DIALOG_BARS_N");
-                    const std::string list = e ? e : "651,759";
+                    const std::string list = e ? e : "";
                     size_t from = 0;
                     while (from < list.size()) {
                         size_t to = list.find(',', from);
@@ -1414,7 +1414,28 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                     return v;
                 }();
-                if (!samples_wide && !full_quad && tex_empty && g_state.depth.depth_test && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
+                static const bool s_bars_on = !(std::getenv("NX_UW_DIALOG_BARS") && std::getenv("NX_UW_DIALOG_BARS")[0] == '0');
+                static uint64_t s_bar_frame = ~0ull;
+                static bool s_bar_run = false, s_bar_hit = false, s_bar_done = false;
+                const uint64_t bar_now = g_frame.load();
+                if (bar_now != s_bar_frame) s_bar_frame = bar_now, s_bar_run = s_bar_hit = s_bar_done = false;
+                const bool bar_base = !samples_wide && tex_empty && g_state.depth.depth_test && vs->hash.compare(0, 8, "6b3a35b4") == 0;
+                if (s_bars_on && !s_bar_done) {
+                    const uint64_t n = uint64_t(count);
+                    if (bar_base && n == 4 && uw_bb_ok && std::fabs(uw_bb[0]) < 1.5f && std::fabs(uw_bb[1]) < 1.5f &&
+                        std::fabs(uw_bb[2] - 1920.0f) < 1.5f && std::fabs(uw_bb[3] - 1080.0f) < 1.5f) {
+                        if (s_bar_hit) s_bar_done = true;
+                        else s_bar_run = true;
+                    } else if (s_bar_run && bar_base && n >= 300 && n <= 2500 && (!uw_bb_ok || (uw_bb[0] <= 0.5f && uw_bb[2] >= 1919.5f))) {
+                        if (s_dialog_bars.empty()) s_bar_hit = true, full_quad = true;
+                    } else if (s_bar_run && bar_base && n < 300) {
+                        // a small untextured mesh between the quad and the bars
+                    } else {
+                        if (s_bar_run && s_bar_hit) s_bar_done = true;
+                        s_bar_run = false;
+                    }
+                }
+                if (!s_dialog_bars.empty() && !samples_wide && !full_quad && bar_base &&
                     std::find(s_dialog_bars.begin(), s_dialog_bars.end(), uint64_t(count)) != s_dialog_bars.end())
                     full_quad = true;
             }
