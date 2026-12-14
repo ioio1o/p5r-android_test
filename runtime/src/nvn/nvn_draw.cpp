@@ -1400,6 +1400,24 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
             }
+            {  // ui82: the dialogue's black bars (see NX_UW_DIALOG_BARS_N)
+                static const std::vector<uint64_t> s_dialog_bars = [] {
+                    std::vector<uint64_t> v;
+                    const char* e = std::getenv("NX_UW_DIALOG_BARS_N");
+                    const std::string list = e ? e : "651,759,1812,2190";
+                    size_t from = 0;
+                    while (from < list.size()) {
+                        size_t to = list.find(',', from);
+                        if (to == std::string::npos) to = list.size();
+                        if (to > from) v.push_back(uint64_t(std::strtoull(list.substr(from, to - from).c_str(), nullptr, 10)));
+                        from = to + 1;
+                    }
+                    return v;
+                }();
+                if (!samples_wide && !full_quad && tex_empty && g_state.depth.depth_test && vs->hash.compare(0, 8, "6b3a35b4") == 0 &&
+                    std::find(s_dialog_bars.begin(), s_dialog_bars.end(), uint64_t(count)) != s_dialog_bars.end())
+                    full_quad = true;
+            }
             uw_fq = full_quad, uw_sw = samples_wide;
             if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
