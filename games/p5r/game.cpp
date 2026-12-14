@@ -134,6 +134,50 @@ void apply_native_aspect_patch(const LoadedModule& main) {
 
     log("p5r: native aspect patch applied at main+%llx (aspect %.4f = 16:9 x %.4f, %s write)",
         (unsigned long long)kOffset, double(aspect), double(k), used_rwx ? "RWX" : "RW fallback");
+
+    // Other 16:9 sites: movz Wd,#0x8e39 ; movk Wd,#0x3fe3,lsl 16 (any register, usually adjacent), literal words/doubles.
+    {
+        const char* extra = std::getenv("NX_P5R_ASPECT_EXTRA");
+        const bool all = extra && std::strcmp(extra, "all") == 0;
+        std::vector<uint64_t> wanted;
+        if (extra && !all)
+            for (const char* q = extra; *q;) {
+                char* end = nullptr;
+                const unsigned long long v = std::strtoull(q, &end, 16);
+                if (end == q) break;
+                wanted.push_back(v);
+                q = (*end == ',') ? end + 1 : end;
+            }
+        const uint64_t text = main.info->text_size;
+        int hits = 0;
+        for (uint64_t off = 0; off + 4 <= text && hits < 80; off += 4) {
+            const uint32_t w = ld<uint32_t>(main.base + off);
+            if (w == 0x3fe38e39u) {
+                log("p5r: aspect site: literal float 16:9 at main+%llx", (unsigned long long)off), ++hits;
+            } else if ((w & 0xFFFFFFE0u) == 0x5291C720u) {  // movz Wd,#0x8e39
+                const uint32_t rd = w & 31u;
+                uint64_t m = 0;
+                for (uint64_t d = 4; d <= 32 && !m; d += 4)
+                    if (off + d + 4 <= text && ld<uint32_t>(main.base + off + d) == (0x72A7FC60u | rd)) m = off + d;
+                log("p5r: aspect site: movz w%u,#0x8e39 at main+%llx, movk %s", rd, (unsigned long long)off,
+                    m ? "follows" : "not found nearby"), ++hits;
+                bool take = all;
+                for (uint64_t o : wanted) take = take || o == off;
+                if (m && take && off != kOffset) {
+                    const uint32_t np[2] = {0x52800000u | ((bits & 0xFFFFu) << 5) | rd,
+                                            0x72A00000u | ((bits >> 16) << 5) | rd};
+                    bool rwx = false;
+                    const bool ok = nce::write_code_checked(main.base + off, np, 4, true, &rwx) &&
+                                    nce::write_code_checked(main.base + m, np + 1, 4, true, &rwx);
+                    log("p5r: aspect site main+%llx patched to %.4f: %s", (unsigned long long)off, double(aspect),
+                        ok ? "ok" : "FAILED");
+                }
+            }
+        }
+        for (uint64_t off = 0; off + 8 <= text && hits < 80; off += 8)
+            if (ld<uint64_t>(main.base + off) == 0x3FFC71C71C71C71Cull)
+                log("p5r: aspect site: literal double 16:9 at main+%llx", (unsigned long long)off), ++hits;
+    }
 }
 
 // NX_BOOT_SKIP=1: the boot logo task (main+cb61e0, a state machine) waits out its timers with the engine's timer step
