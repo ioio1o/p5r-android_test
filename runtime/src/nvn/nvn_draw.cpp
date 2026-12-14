@@ -1786,10 +1786,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
     // NX_UW_UIDUMP=1: one frame in 300, every draw into the UI target in the order of the game: "ui f<frame> #<index> dt<depth test> vs <hash>
     // n <vertices> box <x0 y0 x1 y1 of the first attribute, UI units> tex <size of the last texture>". For finding what each HUD element is.
     {
-        static const bool s_ud_on = std::getenv("NX_UW_UIDUMP") && std::getenv("NX_UW_UIDUMP")[0] == '1';
+        static const bool s_ud_on = std::getenv("NX_UW_UIDUMP") && (std::getenv("NX_UW_UIDUMP")[0] == '1' || std::getenv("NX_UW_UIDUMP")[0] == '2');
+        static const bool s_ud_all = std::getenv("NX_UW_UIDUMP") && std::getenv("NX_UW_UIDUMP")[0] == '2';
         if (s_ud_on && g_uw_wide && t.color_count && t.colors[0]) {
             const GpuImage* ud_img = image_of(t.colors[0]);
-            if (ud_img && ud_img->ui_final) {
+            if (ud_img && (ud_img->ui_final || (s_ud_all && ud_img->uw))) {
                 static thread_local uint64_t ud_frame = ~0ull;
                 static thread_local int ud_idx = 0;
                 const uint64_t ud_now = g_frame.load();
@@ -1833,9 +1834,10 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     uint32_t tw = 0, th = 0;
                     for (const ResolvedTexture& r : g_textures.resolved)
                         if (GpuImage* si = r.texture ? image_of(r.texture) : nullptr) tw = si->width, th = si->height;
-                    log("ui f%llu #%d dt%d st%d f%u r%u m%02x p%u vs %.8s n %llu box %.0f %.0f %.0f %.0f%s tex %ux%u", (unsigned long long)ud_now, ud_idx, g_state.depth.depth_test ? 1 : 0,
+                    log("ui f%llu #%d dt%d st%d f%u r%u m%02x p%u vs %.8s n %llu box %.0f %.0f %.0f %.0f%s tex %ux%u%s", (unsigned long long)ud_now, ud_idx, g_state.depth.depth_test ? 1 : 0,
                         int(g_state.depth.stencil_test), unsigned(g_state.depth.stencil_func[0]), unsigned(g_state.stencil_ref[0]), unsigned(g_state.stencil_write_mask[0]), unsigned(g_state.depth.depth_pass[0]),
-                        vs->hash.c_str(), (unsigned long long)ud_count, double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)", tw, th);
+                        vs->hash.c_str(), (unsigned long long)ud_count, double(b[0]), double(b[1]), double(b[2]), double(b[3]), ok ? "" : " (unreadable)", tw, th,
+                        ud_img->ui_final ? "" : (std::string(" tgt ") + std::to_string(ud_img->width) + "x" + std::to_string(ud_img->height)).c_str());
                 }
                 ud_idx++;
             }
