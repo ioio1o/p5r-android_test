@@ -1420,13 +1420,45 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 const uint64_t bar_now = g_frame.load();
                 if (bar_now != s_bar_frame) s_bar_frame = bar_now, s_bar_run = s_bar_hit = s_bar_done = false;
                 const bool bar_base = !samples_wide && tex_empty && g_state.depth.depth_test && vs->hash.compare(0, 8, "6b3a35b4") == 0;
+                // true when the mesh's box (read from its vertices) spans the whole 1920 width, or when it cannot be read.
+                auto bar_shape_ok = [&]() -> bool {
+                    if (g_state.attribs.empty() || g_state.streams.empty()) return true;
+                    const VertexAttrib& va = g_state.attribs[0];
+                    const VkFormat vf = vk_vertex_format(va.format);
+                    if (!(vf == VK_FORMAT_R32G32_SFLOAT || vf == VK_FORMAT_R32G32B32_SFLOAT || vf == VK_FORMAT_R32G32B32A32_SFLOAT) ||
+                        va.stream >= g_state.streams.size() || va.stream >= 16)
+                        return true;
+                    const Range& vb = g_state.vertex_buffers[va.stream];
+                    const uint32_t stride = g_state.streams[va.stream].stride;
+                    const uint8_t* base = vb.address ? guest_bytes(vb.address) : nullptr;
+                    const uint8_t* ib = indexed ? guest_bytes(c.a[0]) : nullptr;
+                    const uint32_t isz = indexed ? index_size(c.mask) : 0;
+                    if (!base || (indexed && !(ib && isz && isz <= 4))) return true;
+                    float min_x = 1e30f, max_x = -1e30f;
+                    for (uint64_t k = 0; k < uint64_t(count); k++) {
+                        uint32_t vi = 0;
+                        if (indexed) {
+                            std::memcpy(&vi, ib + k * isz, isz);
+                            vi = uint32_t(int32_t(vi) + c.i[1]);
+                        } else {
+                            vi = uint32_t(c.i[0] + int32_t(k));
+                        }
+                        const uint64_t off = uint64_t(vi) * stride + va.offset;
+                        if (off + 8 > vb.size) return true;
+                        float xy[2];
+                        std::memcpy(xy, base + off, 8);
+                        if (!std::isfinite(xy[0]) || !std::isfinite(xy[1])) return true;
+                        min_x = std::min(min_x, xy[0]), max_x = std::max(max_x, xy[0]);
+                    }
+                    return min_x <= 40.0f && max_x >= 1880.0f;
+                };
                 if (s_bars_on && uw_ui_target && !s_bar_done) {
                     const uint64_t n = uint64_t(count);
                     if (bar_base && n == 4 && uw_bb_ok && std::fabs(uw_bb[0]) < 1.5f && std::fabs(uw_bb[1]) < 1.5f &&
                         std::fabs(uw_bb[2] - 1920.0f) < 1.5f && std::fabs(uw_bb[3] - 1080.0f) < 1.5f) {
                         if (s_bar_hit) s_bar_done = true;
                         else s_bar_run = true;
-                    } else if (s_bar_run && bar_base && n >= 300 && n <= 2500 && (!uw_bb_ok || (uw_bb[0] <= 0.5f && uw_bb[2] >= 1919.5f))) {
+                    } else if (s_bar_run && bar_base && n >= 300 && n <= 2500 && bar_shape_ok()) {
                         if (s_dialog_bars.empty()) s_bar_hit = true, full_quad = true;
                     } else if (s_bar_run && bar_base && n < 300) {
                         // a small untextured mesh between the quad and the bars
