@@ -277,6 +277,30 @@ void aspect_setter_hook(CPU& c) {
     }
     call(c, g_aspect_setter);
 }
+
+uint64_t g_projection_builder = 0;
+void camera_projection_hook(CPU& c) {
+    const uint64_t cam = c.x[0];
+    if (cam > 0x1000) {
+        auto* asp = reinterpret_cast<volatile float*>(cam + 428);
+        const float a = *asp;
+        if (a > 1.7757f && a < 1.7797f) {
+            *asp = g_aspect_wide;
+            *reinterpret_cast<volatile uint32_t*>(cam + 436) |= 1u;
+            static std::mutex lock;
+            static std::set<uint64_t> seen;
+            bool fresh;
+            {
+                std::lock_guard lk(lock);
+                fresh = seen.insert(c.x[30]).second;
+            }
+            if (fresh)
+                log("p5r: camera projection: aspect %.4f -> %.4f (camera %llx) from %s", double(a), double(g_aspect_wide),
+                    (unsigned long long)cam, describe(c.x[30]).c_str());
+        }
+    }
+    call(c, g_projection_builder);
+}
 #endif
 constexpr double kTicks = 19.2e6;  // the system tick the engine times its frames with
 
@@ -1077,6 +1101,8 @@ void game::after_init() {
             g_aspect_wide = float(16.0 / 9.0) * k;
             if (!(g_aspect_setter = hook_function(m->base + 0xf95d60, aspect_setter_hook)))
                 log("p5r: the camera aspect setter could not be hooked");
+            if (!(g_projection_builder = hook_function(m->base + 0xf954e0, camera_projection_hook)))
+                log("p5r: the camera projection builder could not be hooked");
         }
     }
 #endif
