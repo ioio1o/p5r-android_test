@@ -1477,13 +1477,14 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static uint64_t s_ring_frame = ~0ull;
                 static bool s_ring_masks = false;
                 static float s_ring_c = -1e9f;
+                static uint64_t s_ring_seen = 0;  // frame of the last ring piece
                 const uint64_t ring_now = g_frame.load();
                 if (ring_now != s_ring_frame) s_ring_frame = ring_now, s_ring_masks = false;
                 if (s_hide_on && uw_ui_target && !samples_wide && !full_quad && tex_empty && vs->hash.compare(0, 8, "6b3a35b4") == 0) {
                     const uint64_t n = uint64_t(count);
                     if (n == 6 && g_state.depth.depth_test && g_state.depth.stencil_test && g_state.stencil_ref[0] == 254) {
                         s_ring_masks = true;
-                        if (s_ring_c > -1e8f) uw_dx = 0.25f * (s_ring_c - 960.0f);  // (the ring's centre of the last frame)
+                        if (s_ring_c > -1e8f && ring_now - s_ring_seen <= 3) uw_dx = 0.25f * (s_ring_c - 960.0f);  // (the ring's centre of the last frames; no ring lately: no shift)
                     } else if (n == 270 && s_ring_masks && !g_state.depth.depth_test && !g_state.attribs.empty() && !g_state.streams.empty()) {
                         const VertexAttrib& va = g_state.attribs[0];
                         const VkFormat vf = vk_vertex_format(va.format);
@@ -1515,6 +1516,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                                 }
                                 if (ok && mx_x - mn_x <= 90.0f && mx_y - mn_y <= 90.0f) {
                                     s_ring_c = 0.5f * (mn_x + mx_x);
+                                    s_ring_seen = ring_now;
                                     uw_dx = 0.25f * (s_ring_c - 960.0f);
                                 }
                             }
