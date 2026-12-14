@@ -1404,7 +1404,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 static const std::vector<uint64_t> s_dialog_bars = [] {
                     std::vector<uint64_t> v;
                     const char* e = std::getenv("NX_UW_DIALOG_BARS_N");
-                    const std::string list = e ? e : "651,759,1812,2190";
+                    const std::string list = e ? e : "651,759";
                     size_t from = 0;
                     while (from < list.size()) {
                         size_t to = list.find(',', from);

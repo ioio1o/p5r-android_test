@@ -177,8 +177,12 @@ void cam_scan() {
         if (w[1] == fov_bits && (w[2] == asp_bits)) found.push_back(a + 8);
     }
     std::lock_guard lk(g_cam_lock);
+    static const bool camlog = std::getenv("NX_UW_CAMLOG") && std::getenv("NX_UW_CAMLOG")[0] == '1';
     for (uint64_t a : found)
-        if (std::find(g_cams.begin(), g_cams.end(), a) == g_cams.end() && g_cams.size() < 8192) g_cams.push_back(a);
+        if (std::find(g_cams.begin(), g_cams.end(), a) == g_cams.end() && g_cams.size() < 8192) {
+            g_cams.push_back(a);
+            if (camlog) log("uwcam: new camera aspect at 0x%llx (total %zu)", (unsigned long long)a, g_cams.size());
+        }
 }
 }  // namespace
 
@@ -207,9 +211,32 @@ void uw_cameras(uint64_t present) {
     uint32_t wide_bits;
     std::memcpy(&wide_bits, &wide, 4);
     std::lock_guard lk(g_cam_lock);
+    static const bool camlog = std::getenv("NX_UW_CAMLOG") && std::getenv("NX_UW_CAMLOG")[0] == '1';
+    static uint64_t s_next = 0;
+    const bool dump = camlog && plat::monotonic_ns() >= s_next;
+    size_t n_wide = 0, n_169 = 0, n_other = 0;
     for (uint64_t a : g_cams) {
         auto* p = reinterpret_cast<volatile uint32_t*>(a);
-        if (*p == asp_bits) *p = wide_bits;
+        const uint32_t v = *p;
+        if (v == asp_bits) *p = wide_bits, ++n_169;
+        else if (v == wide_bits) ++n_wide;
+        else {
+            if (dump && n_other < 6) {
+                float f;
+                std::memcpy(&f, &v, 4);
+                const volatile uint32_t* q = reinterpret_cast<volatile uint32_t*>(a - 8);
+                float far_, fov;
+                const uint32_t qa = q[0], qb = q[1];
+                std::memcpy(&far_, &qa, 4);
+                std::memcpy(&fov, &qb, 4);
+                log("uwcam: other 0x%llx aspect %.4f (far %.1f fov %.4f)", (unsigned long long)a, double(f), double(far_), double(fov));
+            }
+            ++n_other;
+        }
+    }
+    if (dump) {
+        s_next = plat::monotonic_ns() + 2'000'000'000ull;
+        log("uwcam: %zu known, %zu wide, %zu were 16:9 (rewritten now), %zu other", g_cams.size(), n_wide, n_169, n_other);
     }
 }
 
