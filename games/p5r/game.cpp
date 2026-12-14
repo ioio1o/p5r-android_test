@@ -12,6 +12,7 @@
 #include <ctime>
 #include <string>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -256,6 +257,25 @@ void apply_boot_skip(const LoadedModule& main) {
             log("p5r: boot skip: main+cb6320 is not the expected call (%08x)", insn);
         }
     }
+}
+
+uint64_t g_aspect_setter = 0;
+float g_aspect_wide = 0.0f;
+void aspect_setter_hook(CPU& c) {
+    const float a = c.v[0].f32[0];
+    if (a > 1.7757f && a < 1.7797f) {
+        static std::mutex lock;
+        static std::set<uint64_t> seen;
+        bool fresh;
+        {
+            std::lock_guard lk(lock);
+            fresh = seen.insert(c.x[30]).second;
+        }
+        if (fresh)
+            log("p5r: aspect setter: %.4f -> %.4f from %s", double(a), double(g_aspect_wide), describe(c.x[30]).c_str());
+        c.v[0].f32[0] = g_aspect_wide;
+    }
+    call(c, g_aspect_setter);
 }
 #endif
 constexpr double kTicks = 19.2e6;  // the system tick the engine times its frames with
@@ -1050,6 +1070,15 @@ void game::after_init() {
     const char* aspect_20_9 = std::getenv("NX_P5R_ASPECT_20_9");
     if (m && aspect_20_9 && aspect_20_9[0] == '1')
         apply_native_aspect_patch(*m);
+    if (m && aspect_20_9 && aspect_20_9[0] == '1') {
+        const char* off = std::getenv("NX_P5R_ASPECT_HOOK");
+        const float k = ::nx::nvn::uw_factor();
+        if (!(off && off[0] == '0') && k > 1.0f) {
+            g_aspect_wide = float(16.0 / 9.0) * k;
+            if (!(g_aspect_setter = hook_function(m->base + 0xf95d60, aspect_setter_hook)))
+                log("p5r: the camera aspect setter could not be hooked");
+        }
+    }
 #endif
 #if NX_NCE
     if (m && std::getenv("NX_BOOT_SKIP") && std::getenv("NX_BOOT_SKIP")[0] == '1') apply_boot_skip(*m);
