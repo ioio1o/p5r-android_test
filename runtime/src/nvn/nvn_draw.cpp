@@ -1349,7 +1349,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             bool full_quad = false;
             static const bool s_full_quad_on = !(std::getenv("NX_UW_FULLQUAD") && std::getenv("NX_UW_FULLQUAD")[0] == '0');
             static const bool s_uilog_box = std::getenv("NX_UW_UILOG") && std::getenv("NX_UW_UILOG")[0] == '1';
-            if (!samples_wide && s_full_quad_on && (tex_empty || s_uilog_box) && (count == 4 || count == 6) &&
+            if (!samples_wide && s_full_quad_on && (tex_empty || s_uilog_box) && (count == 4 || count == 6 || count == 3) &&
                 !g_state.attribs.empty() && !g_state.streams.empty()) {
                 const VertexAttrib& va = g_state.attribs[0];
                 const VkFormat vf = vk_vertex_format(va.format);
@@ -1390,6 +1390,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                             const bool full_ndc = min_x <= -0.99f && max_x >= 0.99f && min_y <= -0.99f && max_y >= 0.99f &&
                                                   min_x >= -1.01f && max_x <= 1.01f && min_y >= -1.01f && max_y <= 1.01f;
                             full_quad = (full_1080 || full_720 || full_ndc) && tex_empty;  // (the box of a textured quad is only logged)
+            // The alert tint: a 3-vertex full-screen triangle (-30 -30 .. 3120 1080), see ui79.
+            static const bool s_alert_tint_on = !(std::getenv("NX_UW_ALERT_TINT") && std::getenv("NX_UW_ALERT_TINT")[0] == '0');
+            if (count == 3)
+                full_quad = s_alert_tint_on && tex_empty && min_x >= -40.0f && min_x <= -20.0f && min_y >= -40.0f && min_y <= -20.0f &&
+                            max_x >= 2400.0f && max_y >= 1000.0f && max_y <= 1100.0f;
                             uw_bb[0] = min_x, uw_bb[1] = min_y, uw_bb[2] = max_x, uw_bb[3] = max_y, uw_bb_ok = true;
                         }
                     }
