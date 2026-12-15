@@ -1330,6 +1330,16 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                         if (r.texture)
                             if (GpuImage* si = image_of(r.texture); si && si->uw && si->width == ti->width && si->height == ti->height)
                                 samples_wide = true;
+            // ui93: the transition's screen-capture quads (a short textured draw into the UI target that samples a 2400x1080
+            // capture of the widened screen, same size as the target) cover the screen like the composite does; the capture
+            // image is not flagged as widened, so they were squeezed to the centred 1920 block. NX_UW_CAPTURE_QUAD=0 off.
+            static const bool s_uw_capq_on = !(std::getenv("NX_UW_CAPTURE_QUAD") && std::getenv("NX_UW_CAPTURE_QUAD")[0] == '0');
+            if (!samples_wide && s_uw_capq_on && uw_ui_target && count <= 6 && t.color_count && t.colors[0])
+                if (const GpuImage* ti = image_of(t.colors[0]))
+                    for (const ResolvedTexture& r : g_textures.resolved)
+                        if (r.texture)
+                            if (GpuImage* si = image_of(r.texture); si && si != ti && si->width == ti->width && si->height == ti->height)
+                                samples_wide = true;
             // The date card's warping mesh (vertex shader f351f3a74c82621b: 1980 vertices, depth-tested, 3D positions, one
             // pass that samples the captured screen and one that draws the 8x8 black layer under it) is projected by the game
             // with its own matrix, built from the (widened) target size, so it is already narrowed to fit; squeezing it again
