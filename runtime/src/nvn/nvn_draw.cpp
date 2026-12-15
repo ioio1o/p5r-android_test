@@ -1338,8 +1338,11 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                 if (const GpuImage* ti = image_of(t.colors[0]))
                     for (const ResolvedTexture& r : g_textures.resolved)
                         if (r.texture)
-                            if (GpuImage* si = image_of(r.texture); si && si != ti && si->width == ti->width && si->height == ti->height)
+                            if (GpuImage* si = image_of(r.texture); si && si != ti && si->width == ti->width && si->height == ti->height) {
                                 samples_wide = true;
+                                static int s_capq_n = 0;  // ui94: proof that the rule fired (first 40)
+                                if (s_capq_n < 40) { s_capq_n++; log("uwcapq: frame %llu count %llu tex %ux%u%s", (unsigned long long)g_frame.load(), (unsigned long long)count, si->width, si->height, si->uw ? " w" : ""); }
+                            }
             // The date card's warping mesh (vertex shader f351f3a74c82621b: 1980 vertices, depth-tested, 3D positions, one
             // pass that samples the captured screen and one that draws the 8x8 black layer under it) is projected by the game
             // with its own matrix, built from the (widened) target size, so it is already narrowed to fit; squeezing it again
