@@ -809,6 +809,7 @@ inline void effective_draw_state_overrides(const Targets& t, bool tex_empty, Ble
     }
 }
 
+static thread_local float g_uw_draw_dx = 0.0f;  // ui90: x shift of the current draw's viewport (target pixels)
 static std::atomic<uint64_t> s_uw_wheel_frame{~0ull};  // frame of the last battle-wheel wedge draw (NX_ULTRAWIDE)
 
 void set_dynamic(VkCommandBuffer cb, const VkViewport& vp, const VkRect2D& sc, const Targets& t, uint32_t mode,
@@ -1307,6 +1308,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
         bool uw_fq = false, uw_sw = false, uw_bb_ok = false;
         float uw_bb[4] = {0, 0, 0, 0};
         float uw_dx = 0.0f;  // ui90: x shift (target pixels) of this draw's viewport
+        g_uw_draw_dx = 0.0f;
         if (g_uw_wide && (uw_vs_scaled(vs) || uw_ui_target) && ui_pick) {
             // A short draw (a triangle or a quad) that samples a widened render target is a screen-space pass (post
             // chain, composite): it already covers the widened target.
@@ -1524,6 +1526,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
                     }
                 }
             }
+            g_uw_draw_dx = uw_dx;
             uw_fq = full_quad, uw_sw = samples_wide;
             if (!samples_wide && !full_quad) {
                 key.uw_x = 1.0f / uw_factor();
@@ -1794,7 +1797,7 @@ bool draw(VkCommandBuffer cb, const Targets& t, uint32_t mode, bool indexed, con
             uw_span(x, w, g_pass_extent.width);
             vp.x = float(x), vp.width = float(w);
         }
-        if (uw_dx != 0.0f) vp.x += uw_dx;
+        if (g_uw_draw_dx != 0.0f) vp.x += g_uw_draw_dx;
         if (g_state.has_scissor) {
             int32_t x = sc.offset.x, w = int32_t(sc.extent.width);
             uw_span(x, w, g_pass_extent.width);
